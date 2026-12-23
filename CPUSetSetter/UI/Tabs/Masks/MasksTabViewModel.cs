@@ -13,7 +13,7 @@ namespace CPUSetSetter.UI.Tabs.Masks
         [NotifyPropertyChangedFor(nameof(CanRemoveMask))]
         private LogicalProcessorMask? _selectedMask;
 
-        public bool CanRemoveMask => SelectedMask is not null && SelectedMask.MaskType != MaskApplyType.NoMask;
+        public bool CanRemoveMask => SelectedMask is not null && !SelectedMask.IsBuiltIn;
 
         [RelayCommand]
         private void CreateNewMask()

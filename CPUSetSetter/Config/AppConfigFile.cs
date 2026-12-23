@@ -130,8 +130,13 @@ namespace CPUSetSetter.Config
             hadSoftError = false;
 
             List<VKey> noMaskHotkeys = configJson.NoMaskHotkeys.Select(hotkey => Enum.Parse<VKey>(hotkey)).ToList();
-            // Put the NoMask Mask at the front of the logicalProcessorMasks
-            List<LogicalProcessorMask> logicalProcessorMasks = [LogicalProcessorMask.InitNoMask(noMaskHotkeys)];
+            List<VKey> gameModeHotkeys = configJson.GameModeHotkeys.Select(hotkey => Enum.Parse<VKey>(hotkey)).ToList();
+            // Put the built-in Masks at the front of the logicalProcessorMasks
+            List<LogicalProcessorMask> logicalProcessorMasks =
+            [
+                LogicalProcessorMask.InitNoMask(noMaskHotkeys),
+                LogicalProcessorMask.InitGameMode(gameModeHotkeys)
+            ];
 
             // Construct the LogicalProcessorMask models from the config
             foreach (LogicalProcessorMaskJson jsonMask in configJson.Masks)
@@ -188,6 +193,7 @@ namespace CPUSetSetter.Config
         private class ConfigJson
         {
             public List<string> NoMaskHotkeys { get; init; }
+            public List<string> GameModeHotkeys { get; init; }
             public List<LogicalProcessorMaskJson> Masks { get; init; }
             public List<ProgramRuleJson> ProgramRules { get; init; }
             public List<RuleTemplateJson> RuleTemplates { get; init; }
@@ -208,6 +214,7 @@ namespace CPUSetSetter.Config
             private ConfigJson()
             {
                 NoMaskHotkeys = [];
+                GameModeHotkeys = [];
                 Masks = [];
                 ProgramRules = [];
                 RuleTemplates = [];
@@ -231,8 +238,12 @@ namespace CPUSetSetter.Config
                 var noMaskHotkeysVKeys = config.LogicalProcessorMasks.Single(mask => mask.MaskType == MaskApplyType.NoMask).Hotkeys;
                 NoMaskHotkeys = noMaskHotkeysVKeys.Select(hotkey => hotkey.ToString()).ToList();
 
-                // Filter out the NoMask from the list of logicalProcessorMasks
-                var userDefinedMasks = config.LogicalProcessorMasks.Where(mask => mask.MaskType != MaskApplyType.NoMask);
+                // Get the Hotkeys for the GameMode mask
+                var gameModeHotkeysVKeys = config.LogicalProcessorMasks.Single(mask => mask.MaskType == MaskApplyType.GameMode).Hotkeys;
+                GameModeHotkeys = gameModeHotkeysVKeys.Select(hotkey => hotkey.ToString()).ToList();
+
+                // Filter out the built-in masks from the list of logicalProcessorMasks
+                var userDefinedMasks = config.LogicalProcessorMasks.Where(mask => !mask.IsBuiltIn);
 
                 // Convert the LogicalProcessorMask models to JSON objects
                 Masks = userDefinedMasks.Select(mask =>

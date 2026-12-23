@@ -13,6 +13,7 @@ namespace CPUSetSetter.UI.Tabs.Processes
     {
         private readonly IProcessHandler _processHandler;
         private readonly IGameModeService _gameModeService;
+        private readonly AutoGameModeController _autoGameMode;
         private LogicalProcessorMask _lastAppliedMask = LogicalProcessorMask.NoMask;
 
         public uint Pid { get; }
@@ -28,34 +29,40 @@ namespace CPUSetSetter.UI.Tabs.Processes
 
         [ObservableProperty]
         [NotifyPropertyChangedFor(nameof(DisplayedMask))]
+        [NotifyPropertyChangedFor(nameof(IsMaskAllowed))]
         private LogicalProcessorMask _mask;
 
         public LogicalProcessorMask DisplayedMask
         {
-            get => GameModeForcesNoMask ? LogicalProcessorMask.NoMask : (Mask ?? LogicalProcessorMask.NoMask);
+            get => IsMaskAllowed ? (Mask ?? LogicalProcessorMask.NoMask) : LogicalProcessorMask.NoMask;
             set
             {
-                if (!GameModeForcesNoMask && value is not null)
+                if (IsMaskAllowed && value is not null)
                 {
                     Mask = value;
                 }
             }
         }
 
-        public bool IsMaskAllowed => !GameModeForcesNoMask;
+        // A process using the GameMode mask must stay editable, or it could never be switched back while it keeps Game Mode enabled
+        public bool IsMaskAllowed => !GameModeForcesNoMask || Mask?.MaskType == MaskApplyType.GameMode;
 
         [ObservableProperty]
         private bool _previousApplyFailed;
 
         public string CpuPercentageStr => CpuUsage == -1 ? "" : $"{CpuUsage * 100:F1}%";
 
-        internal ProcessListEntryViewModel(ProcessInfo pInfo, IGameModeService gameModeService)
+        internal ProcessListEntryViewModel(
+            ProcessInfo pInfo,
+            IGameModeService gameModeService,
+            AutoGameModeController autoGameMode)
         {
             Pid = pInfo.PID;
             Name = pInfo.Name;
             ImagePath = pInfo.ImagePath;
             _processHandler = pInfo.ProcessHandler;
             _gameModeService = gameModeService;
+            _autoGameMode = autoGameMode;
 
             ProgramRule? programRule = RuleHelpers.GetProgramRuleOrNull(pInfo.ImagePath);
             programRule?.AddRunningProcess(this);
@@ -80,7 +87,7 @@ namespace CPUSetSetter.UI.Tabs.Processes
 
         public void ReapplyMask()
         {
-            if (GameModeForcesNoMask || Mask.MaskType == MaskApplyType.NoMask)
+            if (GameModeForcesNoMask || Mask.IsBuiltIn)
             {
                 return;
             }
@@ -133,6 +140,17 @@ namespace CPUSetSetter.UI.Tabs.Processes
                 oldValue.MaskChanged -= OnMaskEdited;
             }
             newValue.MaskChanged += OnMaskEdited;
+
+            // Update Game Mode before applying the new mask, as it determines if masks are allowed
+            if (newValue.MaskType == MaskApplyType.GameMode)
+            {
+                _autoGameMode.Request(this);
+            }
+            else
+            {
+                _autoGameMode.Release(this);
+            }
+
             SetMask(newValue, true);
         }
 
@@ -143,7 +161,7 @@ namespace CPUSetSetter.UI.Tabs.Processes
 
         private bool ApplyMaskConsideringGameMode(LogicalProcessorMask mask)
         {
-            LogicalProcessorMask appliedMask = GameModeForcesNoMask ? LogicalProcessorMask.NoMask : mask;
+            LogicalProcessorMask appliedMask = GameModeForcesNoMask || mask.IsBuiltIn ? LogicalProcessorMask.NoMask : mask;
             return _processHandler.ApplyMask(appliedMask);
         }
 
@@ -151,6 +169,7 @@ namespace CPUSetSetter.UI.Tabs.Processes
         {
             RuleHelpers.GetProgramRuleOrNull(ImagePath)?.RemoveRunningProcess(this);
             Mask.MaskChanged -= OnMaskEdited;
+            _autoGameMode.Release(this);
             _processHandler.Dispose();
             GC.SuppressFinalize(this);
         }

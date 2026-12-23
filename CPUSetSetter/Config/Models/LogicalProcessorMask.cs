@@ -13,7 +13,17 @@ namespace CPUSetSetter.Config.Models
     /// </summary>
     public partial class LogicalProcessorMask : ObservableConfigObject
     {
-        public static LogicalProcessorMask NoMask { get; private set; } = new([]);
+        public static LogicalProcessorMask NoMask { get; private set; } = CreateNoMask([]);
+
+        /// <summary>
+        /// Built-in entry that doesn't restrict any cores, but keeps Windows Game Mode enabled while a process is using it
+        /// </summary>
+        public static LogicalProcessorMask GameMode { get; private set; } = CreateGameMode([]);
+
+        /// <summary>
+        /// Built-in masks always exist. They have no editable cores and cannot be removed
+        /// </summary>
+        public bool IsBuiltIn => MaskType is MaskApplyType.NoMask or MaskApplyType.GameMode;
 
         private readonly HotkeyCallback _hotkeyCallback;
 
@@ -53,10 +63,11 @@ namespace CPUSetSetter.Config.Models
             HotkeyListener.Default.AddCallback(_hotkeyCallback);
         }
 
-        /// <summary>
-        /// Private constructor for creating the NoMask 
-        /// </summary>
-        private LogicalProcessorMask(List<VKey> hotkeys) : this("<no mask>", string.Empty, MaskApplyType.NoMask, [], hotkeys) { }
+        private static LogicalProcessorMask CreateNoMask(List<VKey> hotkeys) =>
+            new("<no mask>", string.Empty, MaskApplyType.NoMask, [], hotkeys);
+
+        private static LogicalProcessorMask CreateGameMode(List<VKey> hotkeys) =>
+            new("<game mode>", "Game Mode", MaskApplyType.GameMode, [], hotkeys);
 
         /// <summary>
         /// Constructor for creating a new logical processor mask
@@ -70,8 +81,19 @@ namespace CPUSetSetter.Config.Models
         public static LogicalProcessorMask InitNoMask(List<VKey> hotkeys)
         {
             NoMask?.Dispose(); // Dispose the old NoMask in case it already existed
-            NoMask = new(hotkeys); // Create a new one
+            NoMask = CreateNoMask(hotkeys); // Create a new one
             return NoMask;
+        }
+
+        /// <summary>
+        /// Create a new GameMode mask with a given hotkey.
+        /// THIS SHOULD ONLY EVER BE CALLED DURING CONFIG LOADING
+        /// </summary>
+        public static LogicalProcessorMask InitGameMode(List<VKey> hotkeys)
+        {
+            GameMode?.Dispose(); // Dispose the old GameMode in case it already existed
+            GameMode = CreateGameMode(hotkeys);
+            return GameMode;
         }
 
         public void Remove()
@@ -139,6 +161,7 @@ namespace CPUSetSetter.Config.Models
     {
         NoMask,
         CPUSet,
-        Affinity
+        Affinity,
+        GameMode
     }
 }

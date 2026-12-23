@@ -88,6 +88,10 @@
                             <Setter Property="Visibility" Value="Hidden"/>
                         </DataTrigger>
                         <DataTrigger Binding="{Binding MaskType, ElementName=root}"
+                                     Value="{x:Static config:MaskApplyType.GameMode}">
+                            <Setter Property="Visibility" Value="Hidden"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding MaskType, ElementName=root}"
                                      Value="{x:Null}">
                             <Setter Property="Visibility" Value="Hidden"/>
                         </DataTrigger>

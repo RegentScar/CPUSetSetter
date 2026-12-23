@@ -22,6 +22,7 @@ namespace CPUSetSetter
 
         private readonly CancellationTokenSource _applicationLifetimeCancellation = new();
         private AppTrayIcon? _trayIcon;
+        private MainWindow? _mainWindow; // Application.MainWindow is already null in OnExit, as WPF closes all windows first
         private Mutex? _singleInstanceMutex;
         private WindowsGameModeWarning? _gameModeWarning;
         private EventHandler<bool>? _trayGameModeToggleRequestedHandler;
@@ -101,7 +102,8 @@ namespace CPUSetSetter
             _gameModeWarning = new(gameModeService);
             _gameModeWarning.ShowIfEnabled();
 
-            MainWindow = new MainWindow(gameModeService, ApplicationLifetimeToken);
+            _mainWindow = new MainWindow(gameModeService, ApplicationLifetimeToken);
+            MainWindow = _mainWindow;
             if (!AppConfig.Instance.StartMinimized)
             {
                 ShowMainWindow();
@@ -112,10 +114,8 @@ namespace CPUSetSetter
         {
             BeginShutdown();
 
-            if (MainWindow is MainWindow mainWindow)
-            {
-                mainWindow.Dispose();
-            }
+            _mainWindow?.Dispose();
+            _mainWindow = null;
 
             _gameModeWarning?.Dispose();
             _gameModeWarning = null;

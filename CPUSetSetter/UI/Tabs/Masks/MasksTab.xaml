@@ -74,6 +74,7 @@
             <Run Text="This is where you can manage your Masks. A Mask defines which CPU cores a process can run on."/>
             <Run Text="&#x0a;Once a Mask is created, it can be applied to a process by selecting it in the Processes tab."/>
             <Run Text="&#x0a;You can also configure a hotkey for a Mask, which allows you to apply it to the current foreground process without tabbing-out."/>
+            <Run Text="&#x0a;&lt;game mode&gt; is built-in: it applies no Mask, but enables Windows Game Mode for as long as a process using it is running."/>
         </TextBlock.Inlines>
     </TextBlock>
 

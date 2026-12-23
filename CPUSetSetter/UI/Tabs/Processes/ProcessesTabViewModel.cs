@@ -29,6 +29,7 @@ namespace CPUSetSetter.UI.Tabs.Processes
 
         private readonly Dispatcher _dispatcher;
         private readonly IGameModeService _gameModeService;
+        private readonly AutoGameModeController _autoGameMode;
         private readonly CancellationToken _cancellationToken;
         private readonly ListCollectionView _runningProcessesView;
         private readonly EventHandler<NewProcessEventArgs> _processCreatedHandler;
@@ -50,6 +51,7 @@ namespace CPUSetSetter.UI.Tabs.Processes
         {
             _dispatcher = dispatcher;
             _gameModeService = gameModeService;
+            _autoGameMode = new(gameModeService);
             _cancellationToken = cancellationToken;
             Instance = this;
 
@@ -77,14 +79,15 @@ namespace CPUSetSetter.UI.Tabs.Processes
 
         public void OnMaskHotkeyPressed(LogicalProcessorMask mask)
         {
-            if (GameModeForcesNoMask)
-            {
-                return;
-            }
-
             ProcessListEntryViewModel? foregroundProcess = GetCurrentForegroundProcess();
             if (foregroundProcess is not null)
             {
+                // While Game Mode blocks masks, only allow switching a process to or from the GameMode mask
+                if (!foregroundProcess.IsMaskAllowed && mask.MaskType != MaskApplyType.GameMode)
+                {
+                    return;
+                }
+
                 bool success = foregroundProcess.SetMask(mask, true);
                 if (success)
                 {
@@ -135,9 +138,6 @@ namespace CPUSetSetter.UI.Tabs.Processes
             _runningProcessesView.Refresh();
         }
 
-        private bool GameModeForcesNoMask =>
-            _gameModeService.IsEnabled && !AppConfig.Instance.KeepMasksDuringGameMode;
-
         private void OnConfigChanged(object? sender, PropertyChangedEventArgs e)
         {
             if (e.PropertyName == nameof(AppConfig.KeepMasksDuringGameMode) && _gameModeService.IsEnabled)
@@ -187,7 +187,7 @@ namespace CPUSetSetter.UI.Tabs.Processes
             {
                 if (!_isDisposed && !RunningProcesses.Any(x => x.Pid == pInfo.PID))
                 {
-                    RunningProcesses.Add(new ProcessListEntryViewModel(pInfo, _gameModeService));
+                    RunningProcesses.Add(new ProcessListEntryViewModel(pInfo, _gameModeService, _autoGameMode));
                 }
                 else
                 {
@@ -331,6 +331,7 @@ namespace CPUSetSetter.UI.Tabs.Processes
                 process.Dispose();
             }
             RunningProcesses.Clear();
+            _autoGameMode.Dispose();
             Instance = null;
             GC.SuppressFinalize(this);
         }
