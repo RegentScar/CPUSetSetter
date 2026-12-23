@@ -1,6 +1,6 @@
-﻿using System.ComponentModel;
+﻿using Microsoft.Win32;
+using System.ComponentModel;
 using System.Globalization;
-using System.Management;
 using System.Runtime.InteropServices;
 
 
@@ -8,24 +8,41 @@ namespace CPUSetSetter.Platforms
 {
     public class CpuInfoWindows : ICpuInfo
     {
+        private const int ERROR_GEN_FAILURE = 31;
+        private static readonly int MaxLogicalProcessors = UIntPtr.Size * 8; // The amount that fits in a processor group
+
         public Manufacturer Manufacturer { get; }
 
         public IReadOnlyList<string> LogicalProcessorNames { get; }
 
-        // Default masks are loaded on demand, so that they are only created when needed
         public IReadOnlyList<(string name, List<bool> boolMask)> DefaultLogicalProcessorMasks { get; }
-
-        // If the CPU is not supported, an error will raise during construction. So if this property can be retrieved, support is already guaranteed
-        public bool IsSupported { get; } = true;
 
         public bool DieDetectionFailed { get; private set; } = false;
 
-        private List<ProcessorRelationship> _coreRelations = [];
-        private bool _hasPECores = false;
-        private bool _hasPELPECores = false; // Performance, Efficient and Low-Power Efficient
+        private readonly List<ProcessorRelationship> _coreRelations;
+        private readonly bool _hasPECores;
+        private readonly bool _hasPELPECores; // Performance, Efficient and Low-Power Efficient
 
+        /// <exception cref="UnsupportedCpu"></exception>
         public CpuInfoWindows()
         {
+            int cpuCount = GetProcessorInfo(LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorPackage, ReadProcessorRelationship).Count;
+            if (cpuCount != 1)
+                throw new UnsupportedCpu($"Only single CPU systems are supported. {cpuCount} detected.");
+
+            // Get information about the cores, like if they have SMT or are P/E cores
+            _coreRelations = GetProcessorInfo(LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorCore, ReadProcessorRelationship);
+            int groupCount = _coreRelations.Select(core => core.Group).Distinct().Count();
+            if (groupCount != 1)
+            {
+                throw new UnsupportedCpu($"Only systems with a single processor group are supported. {groupCount} detected.\n" +
+                    "(Do you have more than 64 CPU threads/logical cores?)");
+            }
+
+            int highestEfficiencyClass = _coreRelations.Max(core => core.EfficiencyClass);
+            _hasPECores = highestEfficiencyClass == 1;
+            _hasPELPECores = highestEfficiencyClass == 2;
+
             Manufacturer = GetManufacturer();
             LogicalProcessorNames = GetLogicalProcessorNames();
             DefaultLogicalProcessorMasks = GetDefaultLogicalProcessorMasks();
@@ -33,16 +50,10 @@ namespace CPUSetSetter.Platforms
 
         private static Manufacturer GetManufacturer()
         {
-            using ManagementObjectSearcher searcher = new("root\\CIMV2", "SELECT * FROM Win32_Processor");
-            var cpus = searcher.Get().Cast<ManagementBaseObject>().ToList();
+            using RegistryKey? key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+            string name = key?.GetValue("ProcessorNameString") as string ?? string.Empty;
+            string manufacturer = key?.GetValue("VendorIdentifier") as string ?? string.Empty;
 
-            if (cpus.Count != 1)
-                throw new UnsupportedCpu($"Only single CPU systems are supported. {cpus.Count} detected.");
-
-            string name = cpus[0]["Name"] as string ?? string.Empty;
-            string manufacturer = cpus[0]["Manufacturer"] as string ?? string.Empty;
-
-            // Get the CPU manufacturer
             if (name.Contains("AMD", StringComparison.OrdinalIgnoreCase) || manufacturer.Contains("AMD", StringComparison.OrdinalIgnoreCase))
                 return Manufacturer.AMD;
             else if (name.Contains("Intel", StringComparison.OrdinalIgnoreCase) || manufacturer.Contains("Intel", StringComparison.OrdinalIgnoreCase))
@@ -53,24 +64,12 @@ namespace CPUSetSetter.Platforms
 
         private List<string> GetLogicalProcessorNames()
         {
-            // Get information about the cores, like if they have SMT or are P/E cores
-            _coreRelations = GetCoreRelationships(); // Store the core relations so they can be reused by GetDefaultCoreMasks()
-            if (_coreRelations[0].Affinities.Count != 1)
-            {
-                throw new UnsupportedCpu($"Only systems with a single processor group are supported. {_coreRelations[0].Affinities.Count} detected.\n" +
-                    "(Do you have more than 64 CPU threads/logical cores?)");
-            }
-
-            _hasPECores = _coreRelations.Max(core => core.EfficiencyClass) == 1;
-            _hasPELPECores = _coreRelations.Max(core => core.EfficiencyClass) == 2;
-
             List<string> logicalProcessorNames = [];
-            int logicalProcessorsNum = 0;
-            // Count up the logicalProcessorsNum, find what core it belongs to and if there should be any prefix/suffix to the name
-            while (true)
+            // Go over each logical processor, find what core it belongs to and if there should be any prefix/suffix to the name
+            for (int logicalProcessorsNum = 0; logicalProcessorsNum < MaxLogicalProcessors; ++logicalProcessorsNum)
             {
                 UIntPtr logicalProcessorMask = (UIntPtr)1 << logicalProcessorsNum;
-                int coreNum = _coreRelations.FindIndex(core => (core.Affinities[0] & logicalProcessorMask) != 0);
+                int coreNum = _coreRelations.FindIndex(core => (core.Affinity & logicalProcessorMask) != 0);
                 if (coreNum == -1)
                 {
                     break;
@@ -92,13 +91,12 @@ namespace CPUSetSetter.Platforms
                     for (int i = 0; i < logicalProcessorsNum; ++i)
                     {
                         UIntPtr checkMask = (UIntPtr)1 << i;
-                        logicalProcessorIndexOnCore += (_coreRelations[coreNum].Affinities[0] & checkMask) > 0 ? 1 : 0;
+                        logicalProcessorIndexOnCore += (_coreRelations[coreNum].Affinity & checkMask) > 0 ? 1 : 0;
                     }
                     suffix = $" T{logicalProcessorIndexOnCore}";
                 }
 
                 logicalProcessorNames.Add($"{prefix}Core {coreNum}{suffix}");
-                logicalProcessorsNum++;
             }
 
             return logicalProcessorNames;
@@ -119,11 +117,11 @@ namespace CPUSetSetter.Platforms
                 foreach (ProcessorRelationship core in _coreRelations)
                 {
                     if (core.EfficiencyClass == pClass)
-                        pMask |= core.Affinities[0];
+                        pMask |= core.Affinity;
                     else if (core.EfficiencyClass == eClass)
-                        eMask |= core.Affinities[0];
+                        eMask |= core.Affinity;
                     else if (core.EfficiencyClass == 0)
-                        lpeMask |= core.Affinities[0];
+                        lpeMask |= core.Affinity;
                 }
                 defaultMasks.Add(("P-Cores", BitMaskToBoolMask(pMask, LogicalProcessorNames.Count)));
                 defaultMasks.Add(("E-Cores", BitMaskToBoolMask(eMask, LogicalProcessorNames.Count)));
@@ -135,12 +133,12 @@ namespace CPUSetSetter.Platforms
             List<ProcessorRelationship> dieRelations = GetDieRelationships();
             if (dieRelations.Count >= 2)
             {
-                List<CacheRelationship> cacheRelations = GetCacheRelationships();
-                List<CacheRelationship> l3Caches = cacheRelations.Where(cache => cache.Level == 3).ToList();
+                List<CacheRelationship> l3Caches = GetProcessorInfo(LOGICAL_PROCESSOR_RELATIONSHIP.RelationCache, ReadCacheRelationship)
+                    .Where(cache => cache.Level == 3).ToList();
 
                 // Get the L3 cache size for each Die
                 List<long> cachePerDie = dieRelations.Select(die =>
-                    l3Caches.Where(cache => cache.Affinities[0] == die.Affinities[0])
+                    l3Caches.Where(cache => cache.Affinity == die.Affinity)
                     .Sum(cache => cache.CacheSize)
                 ).ToList();
 
@@ -160,7 +158,7 @@ namespace CPUSetSetter.Platforms
                     string maskName = "Cache";
                     if (cacheDies.Count >= 2)
                         maskName += i.ToString(CultureInfo.InvariantCulture);
-                    defaultMasks.Add((maskName, BitMaskToBoolMask(cacheDies[i].Affinities[0], LogicalProcessorNames.Count)));
+                    defaultMasks.Add((maskName, BitMaskToBoolMask(cacheDies[i].Affinity, LogicalProcessorNames.Count)));
                 }
 
                 // Add the remaining dies, calling them Freq if there were any Cache dies
@@ -169,7 +167,7 @@ namespace CPUSetSetter.Platforms
                     string maskName = cacheDies.Count >= 1 ? "Freq" : "CCD";
                     if (freqDies.Count >= 2)
                         maskName += i.ToString(CultureInfo.InvariantCulture);
-                    defaultMasks.Add((maskName, BitMaskToBoolMask(freqDies[i].Affinities[0], LogicalProcessorNames.Count)));
+                    defaultMasks.Add((maskName, BitMaskToBoolMask(freqDies[i].Affinity, LogicalProcessorNames.Count)));
                 }
             }
 
@@ -194,8 +192,8 @@ namespace CPUSetSetter.Platforms
 
         private static List<bool> BitMaskToBoolMask(UIntPtr mask, int maskLength)
         {
-            if (maskLength > UIntPtr.Size * 8)
-                throw new ArgumentException($"maskLength cannot be greater than {UIntPtr.Size * 8} (the bit size of UIntPtr)");
+            if (maskLength > MaxLogicalProcessors)
+                throw new ArgumentException($"maskLength cannot be greater than {MaxLogicalProcessors} (the bit size of UIntPtr)");
 
             return Enumerable.Range(0, maskLength).Select(i => (mask & ((UIntPtr)1 << i)) != 0).ToList();
         }
@@ -217,41 +215,25 @@ namespace CPUSetSetter.Platforms
             return boolMaskNoSMT;
         }
 
-        private static List<ProcessorRelationship> GetCoreRelationships()
-        {
-            List<object> cores = GetProcessorInfo(LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorCore);
-            return cores.Cast<ProcessorRelationship>().ToList();
-        }
-
         private List<ProcessorRelationship> GetDieRelationships()
         {
             try
             {
-                List<object> dies = GetProcessorInfo(LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorDie);
-                return dies.Cast<ProcessorRelationship>().ToList();
+                return GetProcessorInfo(LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorDie, ReadProcessorRelationship);
             }
-            catch (Win32Exception e)
+            catch (Win32Exception ex) when (ex.NativeErrorCode == ERROR_GEN_FAILURE)
             {
-                if (e.NativeErrorCode == 31)
-                {
-                    // RelationProcessorDie is not implemented on this system (probably Windows 10). Skip the Die detection
-                    DieDetectionFailed = true;
-                    return [];
-                }
-                throw;
+                // RelationProcessorDie is not implemented on this system (probably Windows 10). Skip the Die detection
+                DieDetectionFailed = true;
+                return [];
             }
-        }
-
-        private static List<CacheRelationship> GetCacheRelationships()
-        {
-            List<object> caches = GetProcessorInfo(LOGICAL_PROCESSOR_RELATIONSHIP.RelationCache);
-            return caches.Cast<CacheRelationship>().ToList();
         }
 
         /// <summary>
-        /// Allocate memory and get ready to call GetLogicalProcessorInformationEx
+        /// Get every block of information of the given relationship type
         /// </summary>
-        private static List<object> GetProcessorInfo(LOGICAL_PROCESSOR_RELATIONSHIP relationship)
+        /// <param name="readBlock">Reads the information from the memory address of a block</param>
+        private static List<T> GetProcessorInfo<T>(LOGICAL_PROCESSOR_RELATIONSHIP relationship, Func<IntPtr, T> readBlock)
         {
             // Get the required buffer length to receive the processor information
             uint length = 0;
@@ -261,7 +243,10 @@ namespace CPUSetSetter.Platforms
             IntPtr buffer = Marshal.AllocHGlobal((int)length);
             try
             {
-                return ReadProcessorInfoBuffer(relationship, buffer, length);
+                if (!NativeMethods.GetLogicalProcessorInformationEx(relationship, buffer, ref length))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+
+                return ReadProcessorInfoBuffer(relationship, buffer, length, readBlock);
             }
             finally
             {
@@ -269,88 +254,53 @@ namespace CPUSetSetter.Platforms
             }
         }
 
-        /// <summary>
-        /// Call GetLogicalProcessorInformationEx and parse the modified memory buffer into the requested type
-        /// </summary>
-        private static List<object> ReadProcessorInfoBuffer(LOGICAL_PROCESSOR_RELATIONSHIP relationship, IntPtr buffer, uint bufferLength)
+        private static List<T> ReadProcessorInfoBuffer<T>(LOGICAL_PROCESSOR_RELATIONSHIP relationship, IntPtr buffer, uint bufferLength, Func<IntPtr, T> readBlock)
         {
-            if (!NativeMethods.GetLogicalProcessorInformationEx(relationship, buffer, ref bufferLength))
-            {
-                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-            }
-
-            List<object> result = [];
-
+            List<T> result = [];
             IntPtr current = buffer;
             long remaining = bufferLength;
             int headerSize = Marshal.SizeOf<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX_Header>();
-            int processRelationSize = Marshal.SizeOf<PROCESSOR_RELATIONSHIP>();
-            // Iterate over the modified buffer
+            int minimumBlockSize = headerSize + Marshal.SizeOf<PROCESSOR_RELATIONSHIP>();
             while (remaining >= headerSize)
             {
-                SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX_Header header = Marshal.PtrToStructure<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX_Header>(current);
                 // Make sure that the sizes and received relationship are all as expected
-                if (header.Size < headerSize || header.Size > remaining)
-                {
+                SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX_Header header = Marshal.PtrToStructure<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX_Header>(current);
+                if (header.Size < minimumBlockSize || header.Size > remaining)
                     throw new InvalidCastException("Invalid block size encountered; aborting");
-                }
-                if (header.Relationship != relationship || header.Relationship == LOGICAL_PROCESSOR_RELATIONSHIP.RelationAll)
-                {
+                if (header.Relationship != relationship)
                     throw new InvalidCastException("Invalid data type encountered; aborting");
-                }
 
-                IntPtr payloadPtr = current + headerSize;
-                long payloadSize = header.Size - headerSize;
-                if (payloadSize < processRelationSize)
-                {
-                    throw new InvalidCastException("Invalid block size encountered; aborting");
-                }
-
-                IntPtr groupMasksPtr;
-                List<UIntPtr> affinityMasks;
-                switch (header.Relationship)
-                {
-                    case LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorCore:
-                    case LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorDie:
-                        PROCESSOR_RELATIONSHIP pRelation = Marshal.PtrToStructure<PROCESSOR_RELATIONSHIP>(payloadPtr);
-                        // Read the group affinity masks right after the PROCESSOR_RELATIONSHIP structure
-                        groupMasksPtr = payloadPtr + Marshal.SizeOf<PROCESSOR_RELATIONSHIP>();
-                        affinityMasks = ReadGroupMasks(groupMasksPtr, pRelation.GroupCount);
-                        result.Add(new ProcessorRelationship(pRelation.Flags == 1, pRelation.EfficiencyClass, affinityMasks));
-                        break;
-
-                    case LOGICAL_PROCESSOR_RELATIONSHIP.RelationCache:
-                        CACHE_RELATIONSHIP cRelation = Marshal.PtrToStructure<CACHE_RELATIONSHIP>(payloadPtr);
-                        // Read the group affinity masks right after the CACHE_RELATIONSHIP structure
-                        groupMasksPtr = payloadPtr + Marshal.SizeOf<CACHE_RELATIONSHIP>();
-                        affinityMasks = ReadGroupMasks(groupMasksPtr, cRelation.GroupCount);
-                        result.Add(new CacheRelationship(cRelation.Level, cRelation.CacheSize, affinityMasks));
-                        break;
-
-                    default:
-                        throw new NotImplementedException($"Parsing of {header.Relationship} is not implemented");
-                }
-
+                result.Add(readBlock(current + headerSize));
                 current += (IntPtr)header.Size;
                 remaining -= header.Size;
             }
-
             return result;
+        }
+
+        private static ProcessorRelationship ReadProcessorRelationship(IntPtr address)
+        {
+            PROCESSOR_RELATIONSHIP relation = Marshal.PtrToStructure<PROCESSOR_RELATIONSHIP>(address);
+            // The group affinity masks come right after the PROCESSOR_RELATIONSHIP structure
+            List<GROUP_AFFINITY> affinities = ReadGroupAffinities(address + Marshal.SizeOf<PROCESSOR_RELATIONSHIP>(), relation.GroupCount);
+            return new(relation.Flags == 1, relation.EfficiencyClass, affinities);
+        }
+
+        private static CacheRelationship ReadCacheRelationship(IntPtr address)
+        {
+            CACHE_RELATIONSHIP relation = Marshal.PtrToStructure<CACHE_RELATIONSHIP>(address);
+            // The group affinity masks come right after the CACHE_RELATIONSHIP structure
+            List<GROUP_AFFINITY> affinities = ReadGroupAffinities(address + Marshal.SizeOf<CACHE_RELATIONSHIP>(), relation.GroupCount);
+            return new(relation.Level, relation.CacheSize, affinities);
         }
 
         /// <summary>
         /// Read the GROUP_AFFINITY GroupMask[GroupCount] array at a given memory address
         /// </summary>
-        private static List<UIntPtr> ReadGroupMasks(IntPtr groupMasksPtr, int groupCount)
+        private static List<GROUP_AFFINITY> ReadGroupAffinities(IntPtr address, int groupCount)
         {
-            List<UIntPtr> affinityMasks = [];
             int affinitySize = Marshal.SizeOf<GROUP_AFFINITY>();
-            for (int i = 0; i < groupCount; ++i)
-            {
-                GROUP_AFFINITY affinity = Marshal.PtrToStructure<GROUP_AFFINITY>(groupMasksPtr + i * affinitySize);
-                affinityMasks.Add(affinity.Mask);
-            }
-            return affinityMasks;
+            return Enumerable.Range(0, groupCount)
+                .Select(i => Marshal.PtrToStructure<GROUP_AFFINITY>(address + i * affinitySize)).ToList();
         }
 
 
@@ -367,15 +317,21 @@ namespace CPUSetSetter.Platforms
             public int EfficiencyClass { get; }
 
             /// <summary>
-            /// Affinity mask of which logical processor is part of this relationship
+            /// The processor group of the logical processors in this relationship
             /// </summary>
-            public List<UIntPtr> Affinities { get; }
+            public int Group { get; }
 
-            public ProcessorRelationship(bool isSMT, int efficiencyClass, List<UIntPtr> affinities)
+            /// <summary>
+            /// Affinity mask of which logical processors in the group are part of this relationship
+            /// </summary>
+            public UIntPtr Affinity { get; }
+
+            public ProcessorRelationship(bool isSMT, int efficiencyClass, List<GROUP_AFFINITY> affinities)
             {
                 IsSMT = isSMT;
                 EfficiencyClass = efficiencyClass;
-                Affinities = affinities;
+                Group = affinities[0].Group;
+                Affinity = affinities[0].Mask;
             }
         }
 
@@ -394,13 +350,13 @@ namespace CPUSetSetter.Platforms
             /// <summary>
             /// Affinity mask of which logical processors have access to this cache
             /// </summary>
-            public List<UIntPtr> Affinities { get; }
+            public UIntPtr Affinity { get; }
 
-            public CacheRelationship(int level, uint cacheSize, List<UIntPtr> affinities)
+            public CacheRelationship(int level, uint cacheSize, List<GROUP_AFFINITY> affinities)
             {
                 Level = level;
                 CacheSize = cacheSize;
-                Affinities = affinities;
+                Affinity = affinities[0].Mask;
             }
         }
     }

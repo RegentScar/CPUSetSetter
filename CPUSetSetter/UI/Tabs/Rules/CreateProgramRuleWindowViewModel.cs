@@ -9,7 +9,7 @@ namespace CPUSetSetter.UI.Tabs.Rules
 {
     public partial class CreateProgramRuleWindowViewModel : ObservableObject
     {
-        private readonly Action CloseWindow;
+        private readonly Action _closeWindow;
 
         [ObservableProperty]
         [NotifyPropertyChangedFor(nameof(CanCreate))]
@@ -23,11 +23,8 @@ namespace CPUSetSetter.UI.Tabs.Rules
         [RelayCommand]
         private void OpenBrowseDialog()
         {
-            OpenFileDialog dialog = new();
-            dialog.Filter = "All Files (*.*)|*.*";
-
-            bool? result = dialog.ShowDialog();
-            if (result == true)
+            OpenFileDialog dialog = new() { Filter = "All Files (*.*)|*.*" };
+            if (dialog.ShowDialog() == true)
             {
                 RulePath = dialog.FileName;
             }
@@ -37,15 +34,15 @@ namespace CPUSetSetter.UI.Tabs.Rules
         private void CreateProgramRule()
         {
             // Create, add and apply the new ProgramRule
-            ProgramRule programRule = new(RulePath, SelectedMask, false, false);
+            ProgramRule programRule = new(RulePath, SelectedMask, false) { MatchingRuleTemplate = RuleHelpers.FindRuleTemplateOrNull(RulePath) };
             AppConfig.Instance.ProgramRules.Add(programRule);
             programRule.SetMask(SelectedMask, false);
-            CloseWindow();
+            _closeWindow();
         }
 
         public CreateProgramRuleWindowViewModel(Action closeWindow)
         {
-            CloseWindow = closeWindow;
+            _closeWindow = closeWindow;
         }
     }
 }

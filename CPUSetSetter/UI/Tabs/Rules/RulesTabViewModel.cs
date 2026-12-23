@@ -8,7 +8,7 @@ namespace CPUSetSetter.UI.Tabs.Rules
 {
     public partial class RulesTabViewModel : ObservableObject
     {
-        private readonly ListCollectionView programRulesView;
+        private readonly ListCollectionView _programRulesView;
 
         [ObservableProperty]
         private string _programRuleFilter = string.Empty;
@@ -70,8 +70,8 @@ namespace CPUSetSetter.UI.Tabs.Rules
 
         public RulesTabViewModel()
         {
-            programRulesView = (ListCollectionView)CollectionViewSource.GetDefaultView(AppConfig.Instance.ProgramRules);
-            programRulesView.Filter = item =>
+            _programRulesView = (ListCollectionView)CollectionViewSource.GetDefaultView(AppConfig.Instance.ProgramRules);
+            _programRulesView.Filter = item =>
             {
                 ProgramRule rule = (ProgramRule)item;
                 return rule.ProgramPath.Contains(ProgramRuleFilter, StringComparison.OrdinalIgnoreCase) &&
@@ -81,12 +81,12 @@ namespace CPUSetSetter.UI.Tabs.Rules
 
         partial void OnProgramRuleFilterChanged(string value)
         {
-            programRulesView.Refresh();
+            _programRulesView.Refresh();
         }
 
         partial void OnShowOnlyDeviatingProgramRuleChanged(bool value)
         {
-            programRulesView.Refresh();
+            _programRulesView.Refresh();
         }
     }
 }

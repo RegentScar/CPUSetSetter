@@ -25,7 +25,7 @@ namespace CPUSetSetter.Config.Models
         /// </summary>
         public bool IsBuiltIn => MaskType is MaskApplyType.NoMask or MaskApplyType.GameMode;
 
-        private readonly HotkeyCallback _hotkeyCallback;
+        private HotkeyCallback? _hotkeyCallback; // null when there are no Hotkeys
 
         [ObservableProperty]
         private string _name;
@@ -53,14 +53,10 @@ namespace CPUSetSetter.Config.Models
             SaveOnCollectionChanged(BoolMask);
             SaveOnCollectionChanged(Hotkeys);
 
-            _hotkeyCallback = new(hotkeys.ToArray(), false);
-            _hotkeyCallback.Pressed += OnHotkeyPressed;
-
             Hotkeys.CollectionChanged += OnHotkeysCollectionChanged;
-
             BoolMask.CollectionChanged += OnMaskBitChanged;
 
-            HotkeyListener.Default.AddCallback(_hotkeyCallback);
+            RegisterHotkeyCallback();
         }
 
         private static LogicalProcessorMask CreateNoMask(List<VKey> hotkeys) =>
@@ -80,8 +76,8 @@ namespace CPUSetSetter.Config.Models
         /// </summary>
         public static LogicalProcessorMask InitNoMask(List<VKey> hotkeys)
         {
-            NoMask?.Dispose(); // Dispose the old NoMask in case it already existed
-            NoMask = CreateNoMask(hotkeys); // Create a new one
+            NoMask.Dispose();
+            NoMask = CreateNoMask(hotkeys);
             return NoMask;
         }
 
@@ -91,7 +87,7 @@ namespace CPUSetSetter.Config.Models
         /// </summary>
         public static LogicalProcessorMask InitGameMode(List<VKey> hotkeys)
         {
-            GameMode?.Dispose(); // Dispose the old GameMode in case it already existed
+            GameMode.Dispose();
             GameMode = CreateGameMode(hotkeys);
             return GameMode;
         }
@@ -123,12 +119,26 @@ namespace CPUSetSetter.Config.Models
 
         private void OnHotkeysCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
         {
-            _hotkeyCallback.VKeys = ImmutableArray.Create(Hotkeys.ToArray());
+            UnregisterHotkeyCallback();
+            RegisterHotkeyCallback();
         }
 
-        private void OnHotkeyPressed(object? sender, EventArgs e)
+        private void RegisterHotkeyCallback()
         {
-            ProcessesTabViewModel.Instance?.OnMaskHotkeyPressed(this);
+            if (Hotkeys.Count == 0)
+                return;
+
+            _hotkeyCallback = new(Hotkeys.ToImmutableArray(), () => ProcessesTabViewModel.Instance?.OnMaskHotkeyPressed(this));
+            HotkeyListener.Default.AddCallback(_hotkeyCallback);
+        }
+
+        private void UnregisterHotkeyCallback()
+        {
+            if (_hotkeyCallback is null)
+                return;
+
+            HotkeyListener.Default.RemoveCallback(_hotkeyCallback);
+            _hotkeyCallback = null;
         }
 
         private void OnMaskBitChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -149,9 +159,8 @@ namespace CPUSetSetter.Config.Models
             if (disposing)
             {
                 Hotkeys.CollectionChanged -= OnHotkeysCollectionChanged;
-                _hotkeyCallback.Pressed -= OnHotkeyPressed;
                 BoolMask.CollectionChanged -= OnMaskBitChanged;
-                HotkeyListener.Default.RemoveCallback(_hotkeyCallback);
+                UnregisterHotkeyCallback();
             }
             base.Dispose(disposing);
         }

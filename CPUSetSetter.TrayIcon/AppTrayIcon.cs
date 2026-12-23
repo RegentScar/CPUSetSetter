@@ -5,7 +5,9 @@ namespace CPUSetSetter.TrayIcon
 {
     public class AppTrayIcon : IDisposable
     {
-        private readonly NotifyIcon? _trayIcon;
+        private readonly NotifyIcon _trayIcon;
+        private readonly ContextMenuStrip _trayMenu = new();
+        private readonly Icon _icon;
         private readonly ToolStripMenuItem _gameModeItem;
         private bool _isGameModeEnabled;
 
@@ -25,9 +27,8 @@ namespace CPUSetSetter.TrayIcon
 
         public AppTrayIcon(Stream iconStream)
         {
-            ContextMenuStrip trayMenu = new();
-            trayMenu.Items.Add("Open", null, (_, _) => OpenClicked?.Invoke(this, new()));
-            trayMenu.Items.Add(new ToolStripSeparator());
+            _trayMenu.Items.Add("Open", null, (_, _) => OpenClicked?.Invoke(this, new()));
+            _trayMenu.Items.Add(new ToolStripSeparator());
 
             _gameModeItem = new ToolStripMenuItem();
             IsGameModeEnabled = false; // This triggers the setter and sets the initial text
@@ -35,15 +36,16 @@ namespace CPUSetSetter.TrayIcon
             {
                 GameModeToggleRequested?.Invoke(this, !_isGameModeEnabled);
             };
-            trayMenu.Items.Add(_gameModeItem);
+            _trayMenu.Items.Add(_gameModeItem);
 
-            trayMenu.Items.Add(new ToolStripSeparator());
-            trayMenu.Items.Add("Close", null, (_, _) => CloseClicked?.Invoke(this, new()));
+            _trayMenu.Items.Add(new ToolStripSeparator());
+            _trayMenu.Items.Add("Close", null, (_, _) => CloseClicked?.Invoke(this, new()));
+            _icon = new(iconStream);
             _trayIcon = new()
             {
-                Icon = new Icon(iconStream),
+                Icon = _icon,
                 Visible = true,
-                ContextMenuStrip = trayMenu,
+                ContextMenuStrip = _trayMenu,
                 Text = "CPU Set Setter"
             };
 
@@ -64,11 +66,10 @@ namespace CPUSetSetter.TrayIcon
 
         public void Dispose()
         {
-            if (_trayIcon is not null)
-            {
-                _trayIcon.Visible = false;
-                _trayIcon.Dispose();
-            }
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayMenu.Dispose();
+            _icon.Dispose();
         }
     }
 }

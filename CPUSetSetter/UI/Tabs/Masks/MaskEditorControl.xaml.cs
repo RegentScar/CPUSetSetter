@@ -4,7 +4,6 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 
@@ -17,8 +16,7 @@ namespace CPUSetSetter.UI.Tabs.Masks
     public partial class MaskEditorControl : UserControl, IDisposable
     {
         private bool _suppressInnerToOuterMaskChanges = false;
-        private bool _hotkeyInputSelected = false;
-        private readonly List<MaskBitViewModel> innerMask;
+        private readonly List<MaskBitViewModel> _innerMask;
 
         // DependencyProperties
         public static readonly DependencyProperty BoolMaskProperty =
@@ -40,7 +38,7 @@ namespace CPUSetSetter.UI.Tabs.Masks
                 nameof(MaskType),
                 typeof(MaskApplyType?),
                 typeof(MaskEditorControl),
-                new FrameworkPropertyMetadata(null, OnMaskTypeChanged) { BindsTwoWayByDefault = true, DefaultUpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged });
+                new FrameworkPropertyMetadata(null) { BindsTwoWayByDefault = true, DefaultUpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged });
 
         // Properties
         public ObservableCollection<bool>? BoolMask
@@ -77,10 +75,10 @@ namespace CPUSetSetter.UI.Tabs.Masks
                     // Hide the checkboxes when the outer Mask is empty
                     control.maskItemsControl.Visibility = Visibility.Hidden;
                 }
-                else if (newMask.Count != control.innerMask.Count)
+                else if (newMask.Count != control._innerMask.Count)
                 {
                     // Throw an error when the outer Mask length is incorrect
-                    throw new ArgumentException($"Bound Mask has incorrect length. Was {newMask.Count} but should have been {control.innerMask.Count}");
+                    throw new ArgumentException($"Bound Mask has incorrect length. Was {newMask.Count} but should have been {control._innerMask.Count}");
                 }
                 else
                 {
@@ -91,7 +89,7 @@ namespace CPUSetSetter.UI.Tabs.Masks
                     control._suppressInnerToOuterMaskChanges = true; // Don't change the Outer Mask based on itself
                     for (int i = 0; i < newMask.Count; ++i)
                     {
-                        control.innerMask[i].IsEnabled = newMask[i];
+                        control._innerMask[i].IsEnabled = newMask[i];
                     }
                     control._suppressInnerToOuterMaskChanges = false; // Re-enable the inner-to-outer changes again
                 }
@@ -124,18 +122,13 @@ namespace CPUSetSetter.UI.Tabs.Masks
             control.UpdateHotkeysDisplay();
         }
 
-        private static void OnMaskTypeChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
-        {
-            // TODO: Handle change of MaskType
-        }
-
         // CollectionChanged handlers
         private void OnOuterMaskChanged(object? sender, NotifyCollectionChangedEventArgs e)
         {
             // The outer mask was changed. Reflect this change into the inner mask
             if (e.Action == NotifyCollectionChangedAction.Replace)
             {
-                innerMask[e.OldStartingIndex].IsEnabled = BoolMask![e.OldStartingIndex];
+                _innerMask[e.OldStartingIndex].IsEnabled = BoolMask![e.OldStartingIndex];
             }
             else
             {
@@ -166,22 +159,19 @@ namespace CPUSetSetter.UI.Tabs.Masks
                 div += 2;
             }
             int columnCount = Math.Max(1, CpuInfo.LogicalProcessorCount / div);
-            innerMask = Enumerable.Range(0, CpuInfo.LogicalProcessorCount).Select(i => new MaskBitViewModel(i)).ToList();
+            _innerMask = Enumerable.Range(0, CpuInfo.LogicalProcessorCount).Select(i => new MaskBitViewModel(i)).ToList();
 
             // Subscribe to each inner mask's bit, so we can also change the outer mask when the inner changes
-            foreach (MaskBitViewModel maskBit in innerMask)
+            foreach (MaskBitViewModel maskBit in _innerMask)
             {
                 maskBit.MaskChanged += OnInnerMaskBitChanged;
             }
 
-            // Apply the innerMask to the Control's UI
-            maskItemsControl.ItemsSource = innerMask.Chunk(columnCount);
+            // Apply the _innerMask to the Control's UI
+            maskItemsControl.ItemsSource = _innerMask.Chunk(columnCount).ToList();
             // Hide the checkboxes by default. They will become visible once an outer mask has been set
             maskItemsControl.Visibility = Visibility.Hidden;
             hotkeyGrid.Visibility = Visibility.Hidden;
-
-            // Listen for key presses so the Hotkey input can be updated once it is focused
-            HotkeyListener.KeyPressed += OnKeyPressed;
         }
 
         private void OnInnerMaskBitChanged(object? sender, MaskBitChangedEventArgs e)
@@ -193,24 +183,22 @@ namespace CPUSetSetter.UI.Tabs.Masks
             }
         }
 
-        private void OnKeyPressed(object? sender, Platforms.KeyEventArgs e)
+        private void OnKeyCaptured(VKey key)
         {
-            if (_hotkeyInputSelected && Hotkeys is not null && !Hotkeys.Contains(e.Key))
+            if (Hotkeys is not null && !Hotkeys.Contains(key))
             {
-                Hotkeys.Add(e.Key);
+                Hotkeys.Add(key);
             }
         }
 
         private void HotkeyInput_GotFocus(object sender, KeyboardFocusChangedEventArgs e)
         {
-            _hotkeyInputSelected = true;
-            HotkeyListener.CallbacksEnabled = false;
+            HotkeyListener.Default.StartKeyCapture(OnKeyCaptured);
         }
 
         private void HotkeyInput_LostFocus(object sender, KeyboardFocusChangedEventArgs e)
         {
-            _hotkeyInputSelected = false;
-            HotkeyListener.CallbacksEnabled = true;
+            HotkeyListener.Default.StopKeyCapture(OnKeyCaptured);
         }
 
         private void ClearHotkeys_Click(object sender, RoutedEventArgs e)
@@ -223,15 +211,9 @@ namespace CPUSetSetter.UI.Tabs.Masks
             if (BoolMask is not null)
                 BoolMask.CollectionChanged -= OnOuterMaskChanged;
             if (Hotkeys is not null)
-                Hotkeys.CollectionChanged -= OnOuterMaskChanged;
+                Hotkeys.CollectionChanged -= OnOuterHotkeysChanged;
 
-            foreach (MaskBitViewModel maskBit in innerMask)
-            {
-                maskBit.MaskChanged -= OnInnerMaskBitChanged;
-            }
-            innerMask.Clear();
-
-            HotkeyListener.KeyPressed -= OnKeyPressed;
+            HotkeyListener.Default.StopKeyCapture(OnKeyCaptured);
             GC.SuppressFinalize(this);
         }
 
@@ -240,11 +222,8 @@ namespace CPUSetSetter.UI.Tabs.Masks
         /// </summary>
         private void MaskBitBorder_MouseEnter(object sender, MouseEventArgs e)
         {
-            Border border = (Border)sender;
-            BulletDecorator enteredBulletDecorator = (BulletDecorator)border.Child;
-            CheckBox cb = (CheckBox)enteredBulletDecorator.Bullet;
             if (e.LeftButton == MouseButtonState.Pressed)
-                cb.IsChecked = !cb.IsChecked;
+                ToggleMaskBit(sender);
         }
 
         /// <summary>
@@ -252,10 +231,13 @@ namespace CPUSetSetter.UI.Tabs.Masks
         /// </summary>
         private void MaskBitBorder_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
-            Border border = (Border)sender;
-            BulletDecorator enteredBulletDecorator = (BulletDecorator)border.Child;
-            CheckBox cb = (CheckBox)enteredBulletDecorator.Bullet;
-            cb.IsChecked = !cb.IsChecked;
+            ToggleMaskBit(sender);
+        }
+
+        private static void ToggleMaskBit(object maskBitBorder)
+        {
+            MaskBitViewModel maskBit = (MaskBitViewModel)((Border)maskBitBorder).DataContext;
+            maskBit.IsEnabled = !maskBit.IsEnabled;
         }
     }
 }

@@ -1,14 +1,20 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
+using System.Diagnostics;
 
 
-namespace CPUSetSetter.UI.Tabs.Processes
+namespace CPUSetSetter.Util
 {
+    /// <summary>
+    /// Writes messages to the log in the Processes tab. Can be used from any thread
+    /// </summary>
     public partial class WindowLogger : ObservableObject
     {
         [ObservableProperty]
         private string _text = "";
 
-        private readonly List<(string Message, int Count)> _logLines = new();
+        private const int MaxLogLines = 50;
+
+        private readonly List<(string Message, int Count)> _logLines = [];
         private readonly Lock _lock = new();
         private bool _isUpdating = false;
 
@@ -16,10 +22,10 @@ namespace CPUSetSetter.UI.Tabs.Processes
 
         public static void Write(string message)
         {
-            Default.WriteImp(message);
+            Default.WriteLine(message);
         }
 
-        private void WriteImp(string message)
+        private void WriteLine(string message)
         {
             using (_lock.EnterScope())
             {
@@ -52,10 +58,9 @@ namespace CPUSetSetter.UI.Tabs.Processes
                 string newText;
                 using (_lock.EnterScope())
                 {
-                    while (_logLines.Count > 50)
-                    {
-                        _logLines.RemoveAt(0);
-                    }
+                    if (_logLines.Count > MaxLogLines)
+                        _logLines.RemoveRange(0, _logLines.Count - MaxLogLines);
+
                     newText = string.Join("", _logLines.Select(l => l.Count > 1 ? $"{l.Message} ({l.Count})\n" : $"{l.Message}\n"));
                     _isUpdating = false;
                 }
@@ -72,7 +77,7 @@ namespace CPUSetSetter.UI.Tabs.Processes
                     _isUpdating = false;
                 }
 
-                System.Diagnostics.Debug.WriteLine($"WindowLogger update failed: {ex}");
+                Debug.WriteLine($"WindowLogger update failed: {ex}");
             }
         }
     }

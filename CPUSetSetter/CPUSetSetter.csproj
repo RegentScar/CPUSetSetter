@@ -10,6 +10,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationIcon>icon.ico</ApplicationIcon>
     <SatelliteResourceLanguages>none</SatelliteResourceLanguages>
+    <!-- This app is idle in the background most of the time: prefer less memory and JIT work over peak throughput -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
 
   <ItemGroup>
@@ -20,7 +23,6 @@
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
     <PackageReference Include="gong-wpf-dragdrop" Version="4.0.0" />
     <PackageReference Include="Microsoft.Extensions.FileSystemGlobbing" Version="10.0.2" />
-    <PackageReference Include="System.Management" Version="10.0.2" />
     <PackageReference Include="TaskScheduler" Version="2.12.2" />
   </ItemGroup>
     

@@ -5,12 +5,9 @@ namespace CPUSetSetter.UI.Tabs.Rules
 {
     public partial class RulesTab : Grid
     {
-        private readonly RulesTabViewModel viewModel;
-
         public RulesTab()
         {
-            viewModel = new();
-            DataContext = viewModel;
+            DataContext = new RulesTabViewModel();
             InitializeComponent();
         }
     }

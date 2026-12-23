@@ -6,6 +6,7 @@
       xmlns:local="clr-namespace:CPUSetSetter.UI.Tabs.Processes"
       xmlns:config="clr-namespace:CPUSetSetter.Config.Models"
       xmlns:ui="clr-namespace:CPUSetSetter.UI"
+      xmlns:util="clr-namespace:CPUSetSetter.Util"
       xmlns:coreuse="clr-namespace:CPUSetSetter.UI.Tabs.Processes.CoreUsage"
       d:DataContext="{d:DesignInstance Type=local:ProcessesTabViewModel}"
       mc:Ignorable="d">
@@ -126,7 +127,7 @@
                   Header="Log">
             <TextBox x:Name="logBox"
                      IsReadOnly="True"
-                     Text="{Binding Text, Source={x:Static local:WindowLogger.Default}}"
+                     Text="{Binding Text, Source={x:Static util:WindowLogger.Default}}"
                      TextChanged="Log_TextChanged"
                      TextWrapping="Wrap"/>
         </GroupBox>

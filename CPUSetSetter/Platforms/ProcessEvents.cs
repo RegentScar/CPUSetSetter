@@ -1,24 +1,10 @@
 ﻿namespace CPUSetSetter.Platforms
 {
     /// <summary>
-    /// Provides listeners for newly created and exited processes
+    /// Provides a listener for newly created and exited processes
     /// </summary>
     public static class ProcessEvents
     {
-        public static event EventHandler<NewProcessEventArgs> ProcessCreated
-        {
-            add => Default.ProcessCreated += value;
-            remove => Default.ProcessCreated -= value;
-        }
-
-        public static event EventHandler<ExitedProcessEventArgs> ProcessExited
-        {
-            add => Default.ProcessExited += value;
-            remove => Default.ProcessExited -= value;
-        }
-
-        public static void Start() => Default.Start();
-
         private static IProcessEvents? _default;
 
 #if WINDOWS
@@ -28,10 +14,15 @@
 
     public interface IProcessEvents
     {
-        event EventHandler<NewProcessEventArgs>? ProcessCreated;
-        event EventHandler<ExitedProcessEventArgs>? ProcessExited;
+        /// <summary>
+        /// Raised on a background thread. The first event contains every process that was already running
+        /// </summary>
+        event EventHandler<ProcessesChangedEventArgs>? ProcessesChanged;
 
-        void Start();
+        /// <summary>
+        /// Watch for created and exited processes, until cancelled
+        /// </summary>
+        Task MonitorAsync(CancellationToken cancellationToken);
     }
 
     public class ProcessInfo
@@ -50,23 +41,18 @@
         }
     }
 
-    public class NewProcessEventArgs : EventArgs
+    public class ProcessesChangedEventArgs : EventArgs
     {
-        public ProcessInfo Info { get; }
+        /// <summary>
+        /// Handle these before the created processes, as a PID may have been reused
+        /// </summary>
+        public IReadOnlyList<uint> ExitedPids { get; }
+        public IReadOnlyList<ProcessInfo> CreatedProcesses { get; }
 
-        public NewProcessEventArgs(ProcessInfo processInfo)
+        public ProcessesChangedEventArgs(IReadOnlyList<uint> exitedPids, IReadOnlyList<ProcessInfo> createdProcesses)
         {
-            Info = processInfo;
-        }
-    }
-
-    public class ExitedProcessEventArgs : EventArgs
-    {
-        public uint PID { get; }
-
-        public ExitedProcessEventArgs(uint pid)
-        {
-            PID = pid;
+            ExitedPids = exitedPids;
+            CreatedProcesses = createdProcesses;
         }
     }
 }

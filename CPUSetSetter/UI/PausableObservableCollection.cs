@@ -6,14 +6,14 @@ namespace CPUSetSetter.UI
 {
     public class PausableObservableCollection<T> : ObservableCollection<T>
     {
-        private bool suppressNotifications = false;
+        private bool _suppressNotifications = false;
 
         public void SuppressNotifications(bool suppress)
         {
-            if (suppress == suppressNotifications)
+            if (suppress == _suppressNotifications)
                 return;
 
-            suppressNotifications = suppress;
+            _suppressNotifications = suppress;
             if (!suppress)
             {
                 // Signal that the collection has to be re-read, as processes could have been created/removed during the pause
@@ -24,7 +24,7 @@ namespace CPUSetSetter.UI
         protected override void OnCollectionChanged(NotifyCollectionChangedEventArgs e)
         {
             // Don't announce that the collection has changed when it is paused
-            if (!suppressNotifications)
+            if (!_suppressNotifications)
             {
                 base.OnCollectionChanged(e);
             }

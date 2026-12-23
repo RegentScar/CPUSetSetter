@@ -10,16 +10,17 @@ namespace CPUSetSetter.Config.Models
     /// </summary>
     public partial class RuleTemplate : ObservableConfigObject
     {
-        private readonly HashSet<ProgramRule> deviatingProgramRules = [];
+        private readonly HashSet<ProgramRule> _deviatingProgramRules = [];
         private static bool _isBulkChanging = false;
+        private PathGlob _pathGlob;
 
         [ObservableProperty]
         private string _ruleGlob;
 
         [ObservableProperty]
-        private LogicalProcessorMask _Mask;
+        private LogicalProcessorMask _mask;
 
-        public bool HasDeviatingProgramRules => deviatingProgramRules.Count >= 1;
+        public bool HasDeviatingProgramRules => _deviatingProgramRules.Count >= 1;
 
         public event EventHandler<EventArgs>? MaskChanged;
         public event EventHandler<EventArgs>? MaskReapplied;
@@ -27,7 +28,8 @@ namespace CPUSetSetter.Config.Models
         public RuleTemplate(string ruleGlob, LogicalProcessorMask mask)
         {
             _ruleGlob = ruleGlob;
-            _Mask = mask;
+            _pathGlob = new(ruleGlob);
+            _mask = mask;
         }
 
         protected override void MarkConfigSaveExcludeProperties(ICollection<string> ignoredProperties)
@@ -36,8 +38,11 @@ namespace CPUSetSetter.Config.Models
             ignoredProperties.Add(nameof(HasDeviatingProgramRules));
         }
 
+        public bool MatchesPath(string path) => _pathGlob.IsMatch(path);
+
         partial void OnRuleGlobChanged(string value)
         {
+            _pathGlob = new(value);
             RefreshAllTemplates();
         }
 
@@ -56,13 +61,13 @@ namespace CPUSetSetter.Config.Models
 
         public void AddDeviatingProgramRule(ProgramRule deviatingRule)
         {
-            deviatingProgramRules.Add(deviatingRule);
+            _deviatingProgramRules.Add(deviatingRule);
             OnPropertyChanged(nameof(HasDeviatingProgramRules));
         }
 
         public void RemoveDeviatingProgramRule(ProgramRule programRule)
         {
-            deviatingProgramRules.Remove(programRule);
+            _deviatingProgramRules.Remove(programRule);
             OnPropertyChanged(nameof(HasDeviatingProgramRules));
         }
 
@@ -94,6 +99,9 @@ namespace CPUSetSetter.Config.Models
             // Iterate over each process, and get/create ProgramRules where they apply
             foreach (ProcessListEntryViewModel process in ProcessesTabViewModel.RunningProcesses)
             {
+                if (process.ImagePath.Length == 0)
+                    continue; // This process can't have a ProgramRule, so keep the Mask that was manually given to it
+
                 ProgramRule? programRule = RuleHelpers.GetProgramRuleOrNull(process.ImagePath);
                 LogicalProcessorMask mask = programRule?.Mask ?? LogicalProcessorMask.NoMask;
                 process.SetMask(mask, false);
@@ -110,7 +118,7 @@ namespace CPUSetSetter.Config.Models
         {
             if (disposing)
             {
-                deviatingProgramRules.Clear();
+                _deviatingProgramRules.Clear();
             }
             base.Dispose(disposing);
         }

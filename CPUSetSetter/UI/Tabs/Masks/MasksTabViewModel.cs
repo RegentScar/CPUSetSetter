@@ -47,11 +47,5 @@ namespace CPUSetSetter.UI.Tabs.Masks
             SelectedMask.Remove();
             SelectedMask = null;
         }
-
-        [RelayCommand]
-        private void ClearHotkey()
-        {
-            SelectedMask?.Hotkeys.Clear();
-        }
     }
 }

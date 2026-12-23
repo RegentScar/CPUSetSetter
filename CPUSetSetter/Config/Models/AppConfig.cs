@@ -1,8 +1,9 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CPUSetSetter.Platforms;
 using CPUSetSetter.Themes;
-using CPUSetSetter.UI.Tabs.Processes;
+using CPUSetSetter.Util;
 using System.Collections.ObjectModel;
+using System.Windows.Threading;
 
 
 namespace CPUSetSetter.Config.Models
@@ -13,7 +14,8 @@ namespace CPUSetSetter.Config.Models
         public static readonly AppConfig Instance = AppConfigFile.Load();
         public static AppConfig Load() => Instance; // Function to more explicitly control when the config gets loaded
 
-        private Task? _saveTask = null;
+        // Delays the saving a little, so that bulk changes don't do 30+ saves in a row
+        private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
 
         // Masks that can be used by program rules and rule templates
         public ObservableCollection<LogicalProcessorMask> LogicalProcessorMasks { get; }
@@ -48,9 +50,6 @@ namespace CPUSetSetter.Config.Models
 
         public bool IsFirstRun { get; }
 
-        private readonly Lock _saveTaskLock = new();
-        private bool _isSaving = false;
-
         public AppConfig(List<LogicalProcessorMask> logicalProcessorMasks,
             List<ProgramRule> programRules,
             List<RuleTemplate> ruleTemplates,
@@ -64,13 +63,15 @@ namespace CPUSetSetter.Config.Models
             Theme uiTheme,
             bool generateDefaultMasks,
             bool isFirstRun,
-            int configVersion)
+            int configVersion,
+            bool hasChangesToSave)
         {
             if (_exists)
             {
                 throw new InvalidOperationException("Only a single AppConfig can be constructed in the app's lifetime");
             }
             _exists = true;
+            _saveTimer.Tick += (_, _) => FlushPendingSave();
 
             LogicalProcessorMasks = new(logicalProcessorMasks);
             ProgramRules = new(programRules);
@@ -98,33 +99,13 @@ namespace CPUSetSetter.Config.Models
                 WindowLogger.Write("INFO: CCD detection does not work on Windows 10. If you have a multi-CCD CPU, you need to create the CCD Core Masks manually.");
             }
 
-            bool hasChangesToSave = false;
-
             if (generateDefaultMasks)
-            {
-                // Create a default set of masks for this system's CPU
-                List<string> names = [];
-                foreach ((string name, List<bool> boolMask) in CpuInfo.DefaultLogicalProcessorMasks)
-                {
-                    names.Add(name);
-                    LogicalProcessorMasks.Add(new(name, MaskApplyType.CPUSet, boolMask, []));
-                }
-                if (names.Count > 0)
-                {
-                    hasChangesToSave = true;
-                    WindowLogger.Write($"The following default Core Masks have been created: {string.Join(", ", names)}");
-                }
-            }
+                AddMissingDefaultMasks("The following default Core Masks have been created");
+            else if (configVersion < 2)
+                AddMissingDefaultMasks("The following new default Core Masks have been created"); // New default masks were added in config version 2
 
-            if (MigrateConfig(configVersion))
-            {
-                hasChangesToSave = true;
-            }
-
-            if (hasChangesToSave)
-            {
+            if (hasChangesToSave || configVersion < AppConfigFile.ConfigVersion)
                 Save();
-            }
 
             SaveOnCollectionChanged(LogicalProcessorMasks);
             SaveOnCollectionChanged(ProgramRules);
@@ -134,34 +115,23 @@ namespace CPUSetSetter.Config.Models
         }
 
         /// <summary>
-        /// Initiate a config save. The saving is delayed by a few milliseconds so that bulk changes don't do 30+ saves in a row
+        /// Initiate a config save
         /// </summary>
         public void Save()
         {
-            using (_saveTaskLock.EnterScope())
-            {
-                if (!_isSaving)
-                {
-                    _isSaving = true;
-                    _saveTask = App.Current.Dispatcher.BeginInvoke(DelayedSave).Task;
-                }
-            }
+            _saveTimer.Start(); // Does nothing if the timer was already running
         }
 
-        private async Task DelayedSave()
+        /// <summary>
+        /// Save the config now, if there are any changes that haven't been saved yet
+        /// </summary>
+        public void FlushPendingSave()
         {
-            await Task.Delay(30);
+            if (!_saveTimer.IsEnabled)
+                return;
 
-            using (_saveTaskLock.EnterScope())
-            {
-                AppConfigFile.Save(this);
-                _isSaving = false;
-            }
-        }
-
-        public void WaitForSave()
-        {
-            _saveTask?.Wait();
+            _saveTimer.Stop();
+            AppConfigFile.Save(this);
         }
 
         partial void OnUiThemeChanged(Theme value)
@@ -169,30 +139,23 @@ namespace CPUSetSetter.Config.Models
             AppTheme.ApplyTheme(value);
         }
 
-        private bool MigrateConfig(int loadedConfigVersion)
+        /// <summary>
+        /// Create the default masks for this system's CPU that don't exist yet
+        /// </summary>
+        private void AddMissingDefaultMasks(string logMessage)
         {
-            bool hasMigrated = loadedConfigVersion < AppConfigFile.ConfigVersion;
-
-            if (loadedConfigVersion < 2)
+            List<string> newNames = [];
+            foreach ((string name, List<bool> boolMask) in CpuInfo.DefaultLogicalProcessorMasks)
             {
-                // Config 1 -> 2 migration
-                // New default masks were added. If they are not present yet, add them to the user's config
-                List<string> newNames = [];
-                foreach ((string name, List<bool> boolMask) in CpuInfo.DefaultLogicalProcessorMasks)
-                {
-                    if (!LogicalProcessorMasks.Any(existing => existing.Name == name))
-                    {
-                        newNames.Add(name);
-                        LogicalProcessorMasks.Add(new(name, MaskApplyType.CPUSet, boolMask, []));
-                    }
-                }
-                if (newNames.Count > 0)
-                {
-                    WindowLogger.Write($"The following new default Core Masks have been created: {string.Join(", ", newNames)}");
-                }
+                if (LogicalProcessorMasks.Any(existing => existing.Name == name))
+                    continue;
+
+                newNames.Add(name);
+                LogicalProcessorMasks.Add(new(name, MaskApplyType.CPUSet, boolMask, []));
             }
 
-            return hasMigrated;
+            if (newNames.Count > 0)
+                WindowLogger.Write($"{logMessage}: {string.Join(", ", newNames)}");
         }
     }
 }

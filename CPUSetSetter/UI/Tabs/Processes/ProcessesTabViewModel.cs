@@ -1,10 +1,8 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CPUSetSetter.Config.Models;
 using CPUSetSetter.Platforms;
-using CPUSetSetter.Platforms.Windows;
 using CPUSetSetter.Util;
 using System.ComponentModel;
-using System.Windows;
 using System.Windows.Data;
 using System.Windows.Threading;
 
@@ -16,13 +14,14 @@ namespace CPUSetSetter.UI.Tabs.Processes
     {
         None = 0,
         UserInput = 1,
-        WindowHidden = 2
+        NotVisible = 2,
+        BulkUpdate = 4
     }
 
     public partial class ProcessesTabViewModel : ObservableObject, IDisposable
     {
-        private const int UpdateDelayVisibleMs = 1000;
-        private const int UpdateDelayHiddenMs = 2000;
+        // Adding many processes at once is done with a single refresh of the list
+        private const int BulkUpdateThreshold = 20;
         private static readonly TimeSpan ReapplyInterval = TimeSpan.FromSeconds(15);
 
         public static ProcessesTabViewModel? Instance { get; private set; }
@@ -30,12 +29,8 @@ namespace CPUSetSetter.UI.Tabs.Processes
         private readonly Dispatcher _dispatcher;
         private readonly IGameModeService _gameModeService;
         private readonly AutoGameModeController _autoGameMode;
-        private readonly CancellationToken _cancellationToken;
         private readonly ListCollectionView _runningProcessesView;
-        private readonly EventHandler<NewProcessEventArgs> _processCreatedHandler;
-        private readonly EventHandler<ExitedProcessEventArgs> _processExitedHandler;
-        private readonly PropertyChangedEventHandler _configChangedHandler;
-        private readonly EventHandler<GameModeStateChangedEventArgs> _gameModeChangedHandler;
+        private readonly DispatcherTimer _reapplyTimer;
         private ProcessListPauseReason _pauseReasons;
         private bool _isDisposed;
 
@@ -52,7 +47,6 @@ namespace CPUSetSetter.UI.Tabs.Processes
             _dispatcher = dispatcher;
             _gameModeService = gameModeService;
             _autoGameMode = new(gameModeService);
-            _cancellationToken = cancellationToken;
             Instance = this;
 
             _runningProcessesView = (ListCollectionView)CollectionViewSource.GetDefaultView(RunningProcesses);
@@ -61,49 +55,40 @@ namespace CPUSetSetter.UI.Tabs.Processes
             _runningProcessesView.LiveSortingProperties.Add(nameof(ProcessListEntryViewModel.CpuUsage));
             _runningProcessesView.Filter = item =>
                 ((ProcessListEntryViewModel)item).Name.Contains(ProcessNameFilter, StringComparison.OrdinalIgnoreCase);
+            SetListPauseReason(ProcessListPauseReason.NotVisible, true); // Until the tab is shown
 
-            _processCreatedHandler = (_, e) => OnNewProcess(e.Info);
-            _processExitedHandler = (_, e) => OnExitedProcess(e.PID);
-            _configChangedHandler = OnConfigChanged;
-            _gameModeChangedHandler = OnGameModeStateChanged;
+            AppConfig.Instance.PropertyChanged += OnConfigChanged;
+            _gameModeService.StateChanged += OnGameModeStateChanged;
+            ProcessEvents.Default.ProcessesChanged += OnProcessesChanged;
+            _ = Task.Run(() => ProcessEvents.Default.MonitorAsync(cancellationToken), cancellationToken);
 
-            ProcessEvents.Default.ProcessCreated += _processCreatedHandler;
-            ProcessEvents.Default.ProcessExited += _processExitedHandler;
-            AppConfig.Instance.PropertyChanged += _configChangedHandler;
-            _gameModeService.StateChanged += _gameModeChangedHandler;
-            ProcessEvents.Default.Start();
-
-            _ = Task.Run(ProcessCpuUsageUpdateLoop);
-            _ = Task.Run(ProcessReapplyLoop);
+            _reapplyTimer = new(ReapplyInterval, DispatcherPriority.Background, (_, _) => ReapplyMasks(), dispatcher);
         }
 
         public void OnMaskHotkeyPressed(LogicalProcessorMask mask)
         {
             ProcessListEntryViewModel? foregroundProcess = GetCurrentForegroundProcess();
-            if (foregroundProcess is not null)
-            {
-                // While Game Mode blocks masks, only allow switching a process to or from the GameMode mask
-                if (!foregroundProcess.IsMaskAllowed && mask.MaskType != MaskApplyType.GameMode)
-                {
-                    return;
-                }
+            if (foregroundProcess is null)
+                return;
 
-                bool success = foregroundProcess.SetMask(mask, true);
-                if (success)
-                {
-                    if (mask.MaskType == MaskApplyType.NoMask)
-                    {
-                        HotkeySoundPlayer.Default.PlayCleared();
-                    }
-                    else
-                    {
-                        HotkeySoundPlayer.Default.PlayApplied();
-                    }
-                }
-                else
-                {
-                    HotkeySoundPlayer.PlayError();
-                }
+            // While Game Mode blocks masks, only allow switching a process to or from the GameMode mask
+            if (!foregroundProcess.IsMaskAllowed && mask.MaskType != MaskApplyType.GameMode)
+                return;
+
+            bool success = foregroundProcess.SetMask(mask, true);
+            if (!success)
+                HotkeySoundPlayer.PlayError();
+            else if (mask.MaskType == MaskApplyType.NoMask)
+                HotkeySoundPlayer.Default.PlayCleared();
+            else
+                HotkeySoundPlayer.Default.PlayApplied();
+        }
+
+        internal void UpdateCpuUsages()
+        {
+            foreach (ProcessListEntryViewModel process in RunningProcesses)
+            {
+                process.UpdateCpuUsage();
             }
         }
 
@@ -111,22 +96,22 @@ namespace CPUSetSetter.UI.Tabs.Processes
         {
             _dispatcher.VerifyAccess();
 
-            ProcessListPauseReason previousReasons = _pauseReasons;
+            bool wasPaused = _pauseReasons != ProcessListPauseReason.None;
             if (enabled)
-            {
                 _pauseReasons |= reason;
-            }
             else
-            {
                 _pauseReasons &= ~reason;
-            }
 
-            if (previousReasons == ProcessListPauseReason.None && _pauseReasons != ProcessListPauseReason.None)
+            bool isPaused = _pauseReasons != ProcessListPauseReason.None;
+            if (isPaused == wasPaused)
+                return;
+
+            if (isPaused)
             {
                 _runningProcessesView.IsLiveSorting = false;
                 RunningProcesses.SuppressNotifications(true);
             }
-            else if (previousReasons != ProcessListPauseReason.None && _pauseReasons == ProcessListPauseReason.None)
+            else
             {
                 RunningProcesses.SuppressNotifications(false);
                 _runningProcessesView.IsLiveSorting = true;
@@ -141,192 +126,109 @@ namespace CPUSetSetter.UI.Tabs.Processes
         private void OnConfigChanged(object? sender, PropertyChangedEventArgs e)
         {
             if (e.PropertyName == nameof(AppConfig.KeepMasksDuringGameMode) && _gameModeService.IsEnabled)
-            {
-                DispatchGameModeRefresh(applyMask: true);
-            }
+                RefreshGameMode(applyMasks: true);
         }
 
         private void OnGameModeStateChanged(object? sender, GameModeStateChangedEventArgs e)
         {
-            DispatchGameModeRefresh(applyMask: !AppConfig.Instance.KeepMasksDuringGameMode);
+            RefreshGameMode(applyMasks: !AppConfig.Instance.KeepMasksDuringGameMode);
         }
 
-        private void DispatchGameModeRefresh(bool applyMask)
+        private static void RefreshGameMode(bool applyMasks)
         {
-            void Refresh()
+            foreach (ProcessListEntryViewModel process in RunningProcesses)
             {
-                foreach (ProcessListEntryViewModel process in RunningProcesses)
-                {
-                    if (applyMask)
-                    {
-                        process.RefreshGameModeApply();
-                    }
-                    process.UpdateVisualMask();
-                }
-            }
-
-            if (_dispatcher.CheckAccess())
-            {
-                Refresh();
-            }
-            else if (!_dispatcher.HasShutdownStarted)
-            {
-                _dispatcher.InvokeAsync(Refresh);
+                if (applyMasks)
+                    process.RefreshAppliedMask();
+                process.UpdateVisualMask();
             }
         }
 
-        private void OnNewProcess(ProcessInfo pInfo)
+        private void OnProcessesChanged(object? sender, ProcessesChangedEventArgs e)
         {
-            if (_isDisposed || _dispatcher.HasShutdownStarted)
-            {
-                pInfo.ProcessHandler.Dispose();
-                return;
-            }
-
             _dispatcher.InvokeAsync(() =>
             {
-                if (!_isDisposed && !RunningProcesses.Any(x => x.Pid == pInfo.PID))
+                bool isBulkUpdate = e.ExitedPids.Count + e.CreatedProcesses.Count > BulkUpdateThreshold;
+                if (isBulkUpdate)
+                    SetListPauseReason(ProcessListPauseReason.BulkUpdate, true);
+
+                foreach (uint exitedPid in e.ExitedPids)
                 {
-                    RunningProcesses.Add(new ProcessListEntryViewModel(pInfo, _gameModeService, _autoGameMode));
+                    RemoveProcess(exitedPid);
                 }
-                else
+                foreach (ProcessInfo process in e.CreatedProcesses)
                 {
-                    pInfo.ProcessHandler.Dispose();
+                    AddProcess(process);
                 }
+
+                if (isBulkUpdate)
+                    SetListPauseReason(ProcessListPauseReason.BulkUpdate, false);
             });
         }
 
-        private void OnExitedProcess(uint exitedPid)
+        private void AddProcess(ProcessInfo process)
         {
-            if (_isDisposed || _dispatcher.HasShutdownStarted)
+            if (_isDisposed)
             {
+                process.ProcessHandler.Dispose();
                 return;
             }
 
-            _dispatcher.InvokeAsync(() =>
+            try
             {
-                for (int i = RunningProcesses.Count - 1; i >= 0; --i)
-                {
-                    if (RunningProcesses[i].Pid == exitedPid)
-                    {
-                        RunningProcesses[i].Dispose();
-                        RunningProcesses.RemoveAt(i);
-                    }
-                }
-            });
+                RunningProcesses.Add(new(process, _gameModeService, _autoGameMode));
+            }
+            catch (Exception ex)
+            {
+                WindowLogger.Write($"Unable to add process '{process.Name}': {ex}");
+            }
+        }
+
+        private static void RemoveProcess(uint pid)
+        {
+            if (FindProcess(pid) is ProcessListEntryViewModel process)
+            {
+                process.Dispose();
+                RunningProcesses.Remove(process);
+            }
+        }
+
+        private static ProcessListEntryViewModel? FindProcess(uint pid)
+        {
+            return RunningProcesses.FirstOrDefault(process => process.Pid == pid);
         }
 
         private static ProcessListEntryViewModel? GetCurrentForegroundProcess()
         {
             IntPtr hwnd = NativeMethods.GetForegroundWindow();
             if (hwnd == 0)
-            {
                 return null;
-            }
 
             NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-            return RunningProcesses.FirstOrDefault(x => x!.Pid == pid, null);
+            return FindProcess(pid);
         }
 
-        private async Task ProcessCpuUsageUpdateLoop()
+        private static void ReapplyMasks()
         {
-            try
+            foreach (ProcessListEntryViewModel process in RunningProcesses)
             {
-                bool wasVisible = true;
-                while (true)
-                {
-                    _cancellationToken.ThrowIfCancellationRequested();
-                    bool windowIsVisible = false;
-                    await _dispatcher.InvokeAsync(() =>
-                    {
-                        windowIsVisible = Application.Current.MainWindow?.Visibility == Visibility.Visible;
-                    });
-
-                    if (!windowIsVisible)
-                    {
-                        if (wasVisible)
-                        {
-                            await _dispatcher.InvokeAsync(() =>
-                                SetListPauseReason(ProcessListPauseReason.WindowHidden, true));
-                            wasVisible = false;
-                        }
-                        await Task.Delay(UpdateDelayHiddenMs, _cancellationToken);
-                        continue;
-                    }
-
-                    await _dispatcher.InvokeAsync(() =>
-                    {
-                        if (!wasVisible)
-                        {
-                            foreach (ProcessListEntryViewModel process in RunningProcesses)
-                            {
-                                process.ResetCpuUsageSampling();
-                            }
-                            SetListPauseReason(ProcessListPauseReason.WindowHidden, false);
-                            wasVisible = true;
-                        }
-
-                        foreach (ProcessListEntryViewModel process in RunningProcesses)
-                        {
-                            process.UpdateCpuUsage();
-                        }
-                    });
-                    await Task.Delay(UpdateDelayVisibleMs, _cancellationToken);
-                }
-            }
-            catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested || _dispatcher.HasShutdownStarted)
-            {
-                // Application shutdown is expected.
-            }
-            catch (Exception ex)
-            {
-                WindowLogger.Write($"Process CPU-usage loop stopped unexpectedly: {ex}");
-            }
-        }
-
-        private async Task ProcessReapplyLoop()
-        {
-            try
-            {
-                while (true)
-                {
-                    await Task.Delay(ReapplyInterval, _cancellationToken);
-                    await _dispatcher.InvokeAsync(() =>
-                    {
-                        foreach (ProcessListEntryViewModel process in RunningProcesses)
-                        {
-                            if (process.AutoReapply)
-                            {
-                                process.ReapplyMask();
-                            }
-                        }
-                    });
-                }
-            }
-            catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested || _dispatcher.HasShutdownStarted)
-            {
-                // Application shutdown is expected.
-            }
-            catch (Exception ex)
-            {
-                WindowLogger.Write($"Automatic-reapply loop stopped unexpectedly: {ex}");
+                if (process.AutoReapply)
+                    process.ReapplyMask();
             }
         }
 
         public void Dispose()
         {
             if (_isDisposed)
-            {
                 return;
-            }
 
             _isDisposed = true;
-            ProcessEvents.Default.ProcessCreated -= _processCreatedHandler;
-            ProcessEvents.Default.ProcessExited -= _processExitedHandler;
-            AppConfig.Instance.PropertyChanged -= _configChangedHandler;
-            _gameModeService.StateChanged -= _gameModeChangedHandler;
+            _reapplyTimer.Stop();
+            ProcessEvents.Default.ProcessesChanged -= OnProcessesChanged;
+            AppConfig.Instance.PropertyChanged -= OnConfigChanged;
+            _gameModeService.StateChanged -= OnGameModeStateChanged;
 
-            foreach (ProcessListEntryViewModel process in RunningProcesses.ToList())
+            foreach (ProcessListEntryViewModel process in RunningProcesses)
             {
                 process.Dispose();
             }

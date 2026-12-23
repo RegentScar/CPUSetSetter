@@ -10,23 +10,11 @@ namespace CPUSetSetter.Themes
     {
         public static void ApplyTheme(Theme theme)
         {
-            string themePath;
-            bool isDark = false;
-            switch (theme)
-            {
-                case Theme.Light:
-                    themePath = "Themes/LightThemeColors.xaml";
-                    break;
-                case Theme.Dark:
-                    themePath = "Themes/DarkThemeColors.xaml";
-                    isDark = true;
-                    break;
-                case Theme.System:
-                    ApplySystemTheme();
-                    return;
-                default:
-                    throw new ArgumentException("Invalid theme");
-            }
+            if (theme == Theme.System)
+                theme = GetSystemTheme();
+
+            bool isDark = theme == Theme.Dark;
+            string themePath = isDark ? "Themes/DarkThemeColors.xaml" : "Themes/LightThemeColors.xaml";
 
             var mergedDicts = App.Current.Resources.MergedDictionaries;
             ResourceDictionary colorDict = new() { Source = new(themePath, UriKind.Relative) };
@@ -49,16 +37,10 @@ namespace CPUSetSetter.Themes
             UpdateTitleBarStatus(isDark);
         }
 
-        private static void ApplySystemTheme()
+        private static Theme GetSystemTheme()
         {
-            RegistryKey? key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-            object? value = key?.GetValue("AppsUseLightTheme");
-            if (value is int intValue && intValue == 0)
-            {
-                ApplyTheme(Theme.Dark);
-                return;
-            }
-            ApplyTheme(Theme.Light);
+            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            return key?.GetValue("AppsUseLightTheme") is 0 ? Theme.Dark : Theme.Light;
         }
 
         [DllImport("dwmapi.dll")]

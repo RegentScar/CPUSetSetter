@@ -1,5 +1,4 @@
-﻿using System.ComponentModel;
-using System.Windows;
+﻿using System.Windows;
 
 
 namespace CPUSetSetter.UI.Tabs.Masks
@@ -15,10 +14,10 @@ namespace CPUSetSetter.UI.Tabs.Masks
             InitializeComponent();
         }
 
-        protected override void OnClosing(CancelEventArgs e)
+        protected override void OnClosed(EventArgs e)
         {
             maskEditor.Dispose();
-            base.OnClosing(e);
+            base.OnClosed(e);
         }
     }
 }

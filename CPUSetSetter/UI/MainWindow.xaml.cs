@@ -10,8 +10,6 @@ namespace CPUSetSetter.UI
     public partial class MainWindow : Window, IDisposable
     {
         private readonly IGameModeService _gameModeService;
-        private readonly EventHandler<GameModeStateChangedEventArgs> _gameModeChangedHandler;
-        private bool _isUpdatingGameModeCheckBox;
         private bool _isDisposed;
 
         internal MainWindow(
@@ -19,7 +17,6 @@ namespace CPUSetSetter.UI
             CancellationToken cancellationToken)
         {
             _gameModeService = gameModeService;
-            _gameModeChangedHandler = OnGameModeStateChanged;
 
             InitializeComponent();
             ProcessesTabControl.Initialize(gameModeService, cancellationToken);
@@ -27,10 +24,11 @@ namespace CPUSetSetter.UI
             PreviewKeyDown += OnPreviewKeyDown;
             PreviewKeyUp += OnPreviewKeyUp;
             Activated += OnActivated;
+            Deactivated += OnDeactivated;
             GameModeCheckBox.IsChecked = _gameModeService.IsEnabled;
-            GameModeCheckBox.Checked += OnGameModeChecked;
-            GameModeCheckBox.Unchecked += OnGameModeUnchecked;
-            _gameModeService.StateChanged += _gameModeChangedHandler;
+            GameModeCheckBox.Checked += OnGameModeCheckBoxChanged;
+            GameModeCheckBox.Unchecked += OnGameModeCheckBoxChanged;
+            _gameModeService.StateChanged += OnGameModeStateChanged;
         }
 
         protected override void OnClosing(CancelEventArgs e)
@@ -43,100 +41,58 @@ namespace CPUSetSetter.UI
             base.OnClosing(e);
         }
 
-        private void OnPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+        // Holding Ctrl pauses the process list
+        private void OnPreviewKeyDown(object sender, KeyEventArgs e)
         {
-            if (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl)
-            {
-                ProcessesTabViewModel.Instance?.SetListPauseReason(ProcessListPauseReason.UserInput, true);
-            }
+            if (e.Key is Key.LeftCtrl or Key.RightCtrl)
+                SetProcessListPaused(true);
         }
 
-        private void OnPreviewKeyUp(object sender, System.Windows.Input.KeyEventArgs e)
+        private void OnPreviewKeyUp(object sender, KeyEventArgs e)
         {
-            if (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl)
-            {
-                bool otherControlKeyIsPressed = e.Key == Key.LeftCtrl
-                    ? Keyboard.IsKeyDown(Key.RightCtrl)
-                    : Keyboard.IsKeyDown(Key.LeftCtrl);
-                ProcessesTabViewModel.Instance?.SetListPauseReason(
-                    ProcessListPauseReason.UserInput,
-                    otherControlKeyIsPressed);
-            }
+            if (e.Key is Key.LeftCtrl or Key.RightCtrl)
+                SetProcessListPaused(IsControlKeyDown());
         }
 
-        private static void OnActivated(object? sender, EventArgs e)
+        private void OnActivated(object? sender, EventArgs e)
         {
-            bool controlKeyIsPressed = Keyboard.IsKeyDown(Key.LeftCtrl) || Keyboard.IsKeyDown(Key.RightCtrl);
-            ProcessesTabViewModel.Instance?.SetListPauseReason(
-                ProcessListPauseReason.UserInput,
-                controlKeyIsPressed);
+            SetProcessListPaused(IsControlKeyDown());
         }
 
-        private void OnGameModeChecked(object sender, RoutedEventArgs e)
+        private void OnDeactivated(object? sender, EventArgs e)
         {
-            RequestGameModeState(true);
+            SetProcessListPaused(false); // The key up event won't be received anymore
         }
 
-        private void OnGameModeUnchecked(object sender, RoutedEventArgs e)
+        private static bool IsControlKeyDown() => Keyboard.IsKeyDown(Key.LeftCtrl) || Keyboard.IsKeyDown(Key.RightCtrl);
+
+        private static void SetProcessListPaused(bool isPaused)
         {
-            RequestGameModeState(false);
+            ProcessesTabViewModel.Instance?.SetListPauseReason(ProcessListPauseReason.UserInput, isPaused);
         }
 
-        private void RequestGameModeState(bool isEnabled)
+        private void OnGameModeCheckBoxChanged(object sender, RoutedEventArgs e)
         {
-            if (_isUpdatingGameModeCheckBox)
-            {
-                return;
-            }
+            bool isRequested = GameModeCheckBox.IsChecked == true;
+            if (isRequested == _gameModeService.IsEnabled)
+                return; // The checkbox was updated to the current state, instead of being clicked by the user
 
-            _gameModeService.TrySetEnabled(isEnabled);
-            UpdateGameModeCheckBox(_gameModeService.IsEnabled);
+            if (!_gameModeService.TrySetEnabled(isRequested))
+                GameModeCheckBox.IsChecked = _gameModeService.IsEnabled;
         }
 
         private void OnGameModeStateChanged(object? sender, GameModeStateChangedEventArgs e)
         {
-            if (Dispatcher.CheckAccess())
-            {
-                UpdateGameModeCheckBox(e.IsEnabled);
-            }
-            else if (!Dispatcher.HasShutdownStarted)
-            {
-                Dispatcher.InvokeAsync(() => UpdateGameModeCheckBox(e.IsEnabled));
-            }
-        }
-
-        private void UpdateGameModeCheckBox(bool isEnabled)
-        {
-            if (GameModeCheckBox.IsChecked == isEnabled)
-            {
-                return;
-            }
-
-            _isUpdatingGameModeCheckBox = true;
-            try
-            {
-                GameModeCheckBox.IsChecked = isEnabled;
-            }
-            finally
-            {
-                _isUpdatingGameModeCheckBox = false;
-            }
+            GameModeCheckBox.IsChecked = _gameModeService.IsEnabled;
         }
 
         public void Dispose()
         {
             if (_isDisposed)
-            {
                 return;
-            }
 
             _isDisposed = true;
-            PreviewKeyDown -= OnPreviewKeyDown;
-            PreviewKeyUp -= OnPreviewKeyUp;
-            Activated -= OnActivated;
-            GameModeCheckBox.Checked -= OnGameModeChecked;
-            GameModeCheckBox.Unchecked -= OnGameModeUnchecked;
-            _gameModeService.StateChanged -= _gameModeChangedHandler;
+            _gameModeService.StateChanged -= OnGameModeStateChanged;
             ProcessesTabControl.DisposeViewModel();
             GC.SuppressFinalize(this);
         }
