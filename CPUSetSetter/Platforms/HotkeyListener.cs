@@ -5,22 +5,6 @@ namespace CPUSetSetter.Platforms
 {
     public static class HotkeyListener
     {
-        public static bool CallbacksEnabled
-        {
-            get => Default.CallbacksEnabled;
-            set => Default.CallbacksEnabled = value;
-        }
-
-        public static event EventHandler<KeyEventArgs> KeyPressed
-        {
-            add => Default.KeyPressed += value;
-            remove => Default.KeyPressed -= value;
-        }
-
-        public static void AddCallback(HotkeyCallback callback) => Default.AddCallback(callback);
-
-        public static void RemoveCallback(HotkeyCallback callback) => RemoveCallback(callback);
-
         private static IHotkeyListener? _default;
 
 #if WINDOWS
@@ -30,33 +14,32 @@ namespace CPUSetSetter.Platforms
 
     public interface IHotkeyListener
     {
-        bool CallbacksEnabled { get; set; }
-        event EventHandler<KeyEventArgs>? KeyPressed;
         void AddCallback(HotkeyCallback callback);
         void RemoveCallback(HotkeyCallback callback);
+
+        /// <summary>
+        /// Send every pressed key to the handler, instead of invoking the hotkey callbacks
+        /// </summary>
+        void StartKeyCapture(Action<VKey> handler);
+
+        /// <summary>
+        /// Stop sending pressed keys to the handler. Does nothing when a different handler has started capturing since
+        /// </summary>
+        void StopKeyCapture(Action<VKey> handler);
     }
 
-    public class HotkeyCallback
+    /// <summary>
+    /// A callback that gets invoked on the UI thread when exactly these keys are pressed
+    /// </summary>
+    public sealed class HotkeyCallback
     {
-        public ImmutableArray<VKey> VKeys { get; set; }
-        public bool AllowRepeats { get; set; }
-        public event EventHandler<EventArgs>? Pressed;
+        public ImmutableArray<VKey> VKeys { get; }
+        public Action Pressed { get; }
 
-        public HotkeyCallback(VKey[] keys, bool allowRepeats = false)
+        public HotkeyCallback(ImmutableArray<VKey> vKeys, Action pressed)
         {
-            VKeys = ImmutableArray.Create(keys);
-            AllowRepeats = allowRepeats;
+            VKeys = vKeys;
+            Pressed = pressed;
         }
-
-        public void InvokePressed()
-        {
-            Pressed?.Invoke(this, EventArgs.Empty);
-        }
-    }
-
-    public class KeyEventArgs : EventArgs
-    {
-        public VKey Key { get; set; }
-        public bool IsRepeat { get; set; }
     }
 }

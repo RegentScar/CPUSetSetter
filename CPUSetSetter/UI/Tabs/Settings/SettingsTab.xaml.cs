@@ -10,8 +10,11 @@ namespace CPUSetSetter.UI.Tabs.Settings
     {
         public SettingsTab()
         {
-            DataContext = new SettingsTabViewModel();
+            SettingsTabViewModel viewModel = new();
+            DataContext = viewModel;
             InitializeComponent();
+
+            Loaded += (_, _) => viewModel.RefreshAutoStartEnabled(); // Every time that the tab gets opened
         }
     }
 }

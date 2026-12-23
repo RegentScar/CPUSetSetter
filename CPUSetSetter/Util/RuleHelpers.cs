@@ -1,18 +1,11 @@
 ﻿using CPUSetSetter.Config.Models;
 using CPUSetSetter.UI.Tabs.Processes;
-using Microsoft.Extensions.FileSystemGlobbing;
-using System.IO;
 
 
 namespace CPUSetSetter.Util
 {
     public static class RuleHelpers
     {
-        public static void OnConfigLoaded()
-        {
-            RuleTemplate.OnConfigLoaded();
-        }
-
         /// <summary>
         /// Clear the mask of any running process, but don't save this to the config.
         /// Used when closing CPU Set Setter
@@ -41,8 +34,7 @@ namespace CPUSetSetter.Util
             if (ruleTemplate is not null)
             {
                 // A RuleTemplate exists. Create a new ProgramRule based on it
-                ProgramRule newRule = new(imagePath, ruleTemplate.Mask, false, true);
-                newRule.MatchingRuleTemplate = ruleTemplate;
+                ProgramRule newRule = new(imagePath, ruleTemplate.Mask, false) { MatchingRuleTemplate = ruleTemplate };
                 AppConfig.Instance.ProgramRules.Add(newRule);
                 return newRule;
             }
@@ -56,79 +48,32 @@ namespace CPUSetSetter.Util
                 AppConfig.Instance.RuleTemplates.Any(rule => rule.Mask == mask);
         }
 
-        private static ProgramRule? FindProgramRuleOrNull(string imagePath)
+        public static ProgramRule? FindProgramRuleOrNull(string imagePath)
         {
-            return AppConfig.Instance.ProgramRules.FirstOrDefault(rule => PathsEqual(rule!.ProgramPath, imagePath), null);
+            return AppConfig.Instance.ProgramRules.FirstOrDefault(rule => PathsEqual(rule.ProgramPath, imagePath));
         }
 
         public static RuleTemplate? FindRuleTemplateOrNull(string imagePath)
         {
-            return AppConfig.Instance.RuleTemplates.FirstOrDefault(rule => PathMatchesGlob(rule!.RuleGlob, imagePath), null);
-        }
-
-        public static bool PathsEqual(string path1, string path2)
-        {
-            return string.Equals(
-                NormalizePath(path1),
-                NormalizePath(path2),
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal
-            );
-        }
-
-        private static string NormalizePath(string path)
-        {
-            if (OperatingSystem.IsWindows())
-                return path.Replace(@"\", "/");
-            return path;
+            return AppConfig.Instance.RuleTemplates.FirstOrDefault(template => template.MatchesPath(imagePath));
         }
 
         /// <summary>
-        /// Checks if an absolute path is part of a glob pattern
+        /// Compare two paths, ignoring the casing and the type of slashes
         /// </summary>
-        public static bool PathMatchesGlob(string pattern, string path)
+        public static bool PathsEqual(string path1, string path2)
         {
-            if (string.IsNullOrWhiteSpace(pattern) || string.IsNullOrWhiteSpace(path))
+            if (path1.Length != path2.Length)
                 return false;
 
-            string? pathRoot = Path.GetPathRoot(path);
-            string? patternRoot = Path.GetPathRoot(pattern);
+            return string.Equals(path1, path2, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(NormalizeSlashes(path1), NormalizeSlashes(path2), StringComparison.OrdinalIgnoreCase);
+        }
 
-            if (string.IsNullOrEmpty(pathRoot))
-            {
-                // The path doesn't have a root
-                return false;
-            }
-
-            if (pattern.StartsWith("*/"))
-            {
-                // Remove a starting wildcard(*/) as it will otherwise cause a false negative
-                pattern = pattern[2..];
-            }
-            else if (!pattern.StartsWith("**"))
-            {
-                if (string.IsNullOrEmpty(patternRoot))
-                {
-                    // A pattern not starting with a root, **, or */ can never be a match
-                    return false;
-                }
-                else if (patternRoot != pathRoot)
-                {
-                    // The path's root is different from the pattern's root
-                    return false;
-                }
-                else
-                {
-                    // Now that the pattern root is checked, strip it. The glob matcher only works with patterns without root
-                    pattern = pattern[patternRoot.Length..];
-                }
-            }
-
-            Matcher matcher = new(OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
-            matcher.AddInclude(pattern);
-
-            if (string.IsNullOrEmpty(pathRoot))
-                return matcher.Match(path).HasMatches;
-            return matcher.Match(pathRoot, path).HasMatches;
+        /// <returns>The same string instance if there was nothing to change</returns>
+        public static string NormalizeSlashes(string path)
+        {
+            return path.Replace('/', '\\');
         }
     }
 }

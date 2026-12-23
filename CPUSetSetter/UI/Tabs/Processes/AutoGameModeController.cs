@@ -1,4 +1,5 @@
 using CPUSetSetter.Platforms;
+using CPUSetSetter.Util;
 
 
 namespace CPUSetSetter.UI.Tabs.Processes

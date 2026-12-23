@@ -10,8 +10,7 @@ namespace CPUSetSetter.Config.Models
     /// </summary>
     public partial class ProgramRule : ObservableConfigObject
     {
-        private readonly HashSet<ProcessListEntryViewModel> runningRuleProcesses = [];
-        private bool _isSettingMask = false;
+        private readonly HashSet<ProcessListEntryViewModel> _runningProcesses = [];
         private bool _isRemoved = false;
 
         public string ProgramPath { get; }
@@ -27,19 +26,20 @@ namespace CPUSetSetter.Config.Models
         [ObservableProperty]
         private bool _autoReapply;
 
-        public bool HasRunningProcesses => runningRuleProcesses.Count >= 1;
+        public bool HasRunningProcesses => _runningProcesses.Count >= 1;
         public bool IsDeviatingFromRuleTemplate => MatchingRuleTemplate is not null && MatchingRuleTemplate.Mask != Mask;
 
-        public ProgramRule(string programPath, LogicalProcessorMask mask, bool autoReapply, bool skipSetup)
+        public ProgramRule(string programPath, LogicalProcessorMask mask, bool autoReapply)
         {
             ProgramPath = programPath;
             _mask = mask;
             _autoReapply = autoReapply;
 
-            AddAllRunningProcesses();
-            if (!skipSetup)
+            // Add the processes that are already running
+            foreach (ProcessListEntryViewModel process in ProcessesTabViewModel.RunningProcesses)
             {
-                TryFindMatchingRuleTemplate();
+                if (RuleHelpers.PathsEqual(ProgramPath, process.ImagePath))
+                    AddRunningProcess(process);
             }
         }
 
@@ -53,68 +53,42 @@ namespace CPUSetSetter.Config.Models
 
         public void AddRunningProcess(ProcessListEntryViewModel process)
         {
-            runningRuleProcesses.Add(process);
+            _runningProcesses.Add(process);
+            process.AutoReapply = AutoReapply;
             OnPropertyChanged(nameof(HasRunningProcesses));
-        }
-
-        /// <summary>
-        /// Add all processes that are currently running that match the ProgramRule to its Set
-        /// </summary>
-        private void AddAllRunningProcesses()
-        {
-            foreach (ProcessListEntryViewModel process in ProcessesTabViewModel.RunningProcesses)
-            {
-                if (RuleHelpers.PathsEqual(ProgramPath, process.ImagePath))
-                    runningRuleProcesses.Add(process);
-            }
-            OnPropertyChanged(nameof(HasRunningProcesses));
-        }
-
-        private void TryFindMatchingRuleTemplate()
-        {
-            foreach (RuleTemplate ruleTemplate in AppConfig.Instance.RuleTemplates)
-            {
-                if (RuleHelpers.PathMatchesGlob(ruleTemplate.RuleGlob, ProgramPath))
-                {
-                    MatchingRuleTemplate = ruleTemplate;
-                    return;
-                }
-            }
         }
 
         public void RemoveRunningProcess(ProcessListEntryViewModel process)
         {
-            if (!runningRuleProcesses.Remove(process))
-                WindowLogger.Write($"WARNING: {process.Name} could not be removed from ProgramRule as it did not exist");
+            _runningProcesses.Remove(process);
             OnPropertyChanged(nameof(HasRunningProcesses));
         }
 
+        /// <summary>
+        /// Set the Mask of this Program Rule, and apply it to its running processes
+        /// </summary>
+        /// <param name="shouldAutoRemove">Remove this Program Rule if the new Mask makes it redundant</param>
+        /// <returns>true if the Mask was successfully applied to every process</returns>
         public bool SetMask(LogicalProcessorMask newMask, bool shouldAutoRemove)
         {
-            if (_isSettingMask)
-                return true; // SetMask was called recursively, probably by OnMaskChanged. Ignore it
+            Mask = newMask;
+            bool allSuccess = ApplyMaskToRunningProcesses();
 
-            _isSettingMask = true;
+            // A NoMask rule is redundant when AutoReapply is off, and there is no matching RuleTemplate that it overrides
+            if (shouldAutoRemove && Mask.MaskType == MaskApplyType.NoMask && !AutoReapply && MatchingRuleTemplate is null)
+                Remove();
+
+            return allSuccess;
+        }
+
+        /// <returns>true if every process has the Mask successfully applied</returns>
+        private bool ApplyMaskToRunningProcesses()
+        {
             bool allSuccess = true;
-            try
+            foreach (ProcessListEntryViewModel process in _runningProcesses)
             {
-                Mask = newMask;
-                // Apply the new Mask to every process of this Program Rule
-                foreach (ProcessListEntryViewModel process in runningRuleProcesses)
-                {
-                    if (!process.SetMask(newMask, false))
-                        allSuccess = false;
-                }
-
-                // When requested, this is a NoMask, AutoReapply is off, and there is no matching RuleTemplate, remove this ProgramRule
-                if (shouldAutoRemove)
-                {
-                    TryAutoRemove();
-                }
-            }
-            finally
-            {
-                _isSettingMask = false;
+                // This does nothing for processes that already have this Mask
+                allSuccess &= process.SetMask(Mask, false);
             }
             return allSuccess;
         }
@@ -124,59 +98,38 @@ namespace CPUSetSetter.Config.Models
         /// When removing is not allowed, set the Rule processes to the mask of the RuleTemplate.
         /// When removing is allowed, set the Rule processes to NoMask and remove this Rule.
         /// </summary>
-        public bool TryRemove()
+        public void TryRemove()
         {
-            if (MatchingRuleTemplate is not null && runningRuleProcesses.Count >= 1)
+            if (MatchingRuleTemplate is not null && HasRunningProcesses)
             {
                 // Removing this ProgramRule is not allowed. Set it to the RuleTemplate's mask instead
                 SetMask(MatchingRuleTemplate.Mask, false);
-                return false;
+                return;
             }
 
-            // Removing is allowed
-            Remove(true);
-            return true;
+            foreach (ProcessListEntryViewModel process in _runningProcesses)
+            {
+                process.SetMask(LogicalProcessorMask.NoMask, false);
+            }
+            Remove();
         }
 
-        /// <summary>
-        /// Check if this ProgramRule should be automatically removed, and if so, remove it.
-        /// If the Mask is a NoMark, AutoReapply is off, and there is no matching RuleTemplate, remove this ProgramRule
-        /// </summary>
-        private void TryAutoRemove()
+        private void Remove()
         {
-            if (Mask.MaskType == MaskApplyType.NoMask && !AutoReapply && MatchingRuleTemplate is null)
-            {
-                Remove(false);
-            }
-        }
-
-        /// <summary>
-        /// Set every process to NoMask before removing itself
-        /// </summary>
-        private void Remove(bool setToNoMask)
-        {
-            if (setToNoMask)
-            {
-                foreach (ProcessListEntryViewModel process in runningRuleProcesses)
-                {
-                    process.SetMask(LogicalProcessorMask.NoMask, false);
-                }
-            }
             _isRemoved = true;
             AppConfig.Instance.ProgramRules.Remove(this); // Remove (and so also Dispose) itself
         }
 
         partial void OnMaskChanged(LogicalProcessorMask value)
         {
-            SetMask(value, false);
+            ApplyMaskToRunningProcesses();
             UpdateDeviationStateToRuleTemplate();
         }
 
         partial void OnAutoReapplyChanged(bool value)
         {
-            AutoReapply = value;
             // Apply the new AutoReapply state to every process of this Program Rule
-            foreach (ProcessListEntryViewModel process in runningRuleProcesses)
+            foreach (ProcessListEntryViewModel process in _runningProcesses)
             {
                 process.AutoReapply = value;
             }
@@ -230,14 +183,14 @@ namespace CPUSetSetter.Config.Models
             if (disposing)
             {
                 if (!_isRemoved)
-                    throw new InvalidOperationException("ProgramRule is only allowed to be Disposed by TryRemove()!");
+                    throw new InvalidOperationException("ProgramRule is only allowed to be Disposed by Remove()!");
 
-                runningRuleProcesses.Clear();
-                if (MatchingRuleTemplate is not null)
+                foreach (ProcessListEntryViewModel process in _runningProcesses)
                 {
-                    MatchingRuleTemplate.MaskChanged -= OnMatchingRuleTemplateMaskChanged;
-                    MatchingRuleTemplate.MaskReapplied -= OnMatchingRuleTemplateReapplied;
+                    process.AutoReapply = false;
                 }
+                _runningProcesses.Clear();
+                MatchingRuleTemplate = null; // Unsubscribe from the RuleTemplate, and stop counting as a deviating rule
             }
             base.Dispose(disposing);
         }

@@ -275,7 +275,7 @@
                             </Button>
 
                             <!--Remove Rule Template button-->
-                            <Button Grid.Column="2"
+                            <Button Grid.Column="1"
                                     BorderThickness="0.7"
                                     Command="{Binding DataContext.RuleTemplateRemoveCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                     CommandParameter="{Binding}"

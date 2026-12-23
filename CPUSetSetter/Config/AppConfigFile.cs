@@ -1,22 +1,22 @@
 ﻿using CPUSetSetter.Config.Models;
 using CPUSetSetter.Platforms;
 using CPUSetSetter.Themes;
-using CPUSetSetter.UI.Tabs.Processes;
+using CPUSetSetter.Util;
 using System.IO;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 
 namespace CPUSetSetter.Config
 {
     public static class AppConfigFile
     {
-        private static readonly JsonSerializerOptions jsonOptions = new() { WriteIndented = true };
-
-        private static readonly string configPath;
-        private static readonly string saveTempPath;
-        private static readonly string backupNameTemplate;
         public const int ConfigVersion = 4;
+
+        private static readonly JsonSerializerOptions _jsonOptions = new() { WriteIndented = true, RespectNullableAnnotations = true };
+
+        private static readonly string _configPath;
+        private static readonly string _saveTempPath;
+        private static readonly string _backupNameTemplate;
 
         static AppConfigFile()
         {
@@ -35,21 +35,18 @@ namespace CPUSetSetter.Config
                 Directory.CreateDirectory(configDirectory);
             }
 
-            configPath = Path.Combine(configDirectory, "CPUSetSetter_config.json");
-            saveTempPath = Path.Combine(configDirectory, "CPUSetSetter_config_new.json");
-            backupNameTemplate = Path.Combine(configDirectory, "CPUSetSetter_config_backup{0}.json");
+            _configPath = Path.Combine(configDirectory, "CPUSetSetter_config.json");
+            _saveTempPath = Path.Combine(configDirectory, "CPUSetSetter_config_new.json");
+            _backupNameTemplate = Path.Combine(configDirectory, "CPUSetSetter_config_backup{0}.json");
         }
 
         public static void Save(AppConfig config)
         {
-            ConfigJson configJson = new(config);
             try
             {
-                // Save the new config to a temp file before overwriting the config, in case the serialization fails and clears the config
-                FileStream fileStream = File.Create(saveTempPath);
-                JsonSerializer.Serialize(fileStream, configJson, options: jsonOptions);
-                fileStream.Dispose();
-                File.Move(saveTempPath, configPath, true);
+                // Save the new config to a temp file before overwriting the config, in case the writing fails halfway
+                File.WriteAllBytes(_saveTempPath, JsonSerializer.SerializeToUtf8Bytes(ConfigToJson(config), _jsonOptions));
+                File.Move(_saveTempPath, _configPath, true);
             }
             catch (Exception ex)
             {
@@ -59,286 +56,225 @@ namespace CPUSetSetter.Config
 
         public static AppConfig Load()
         {
-            if (!File.Exists(configPath))
+            if (!File.Exists(_configPath))
             {
                 // The config file does not exist yet, use the defaults
-                return JsonToConfig(ConfigJson.Default, true, true, out bool _);
+                return JsonToConfig(new(), generateDefaultMasks: true, isFirstRun: true);
             }
 
+            ConfigJson configJson;
             try
             {
-                using FileStream fileStream = File.OpenRead(configPath);
-                ConfigJson configJson = JsonSerializer.Deserialize<ConfigJson>(fileStream, options: jsonOptions) ?? throw new NullReferenceException();
-                AppConfig config = JsonToConfig(configJson, false, false, out bool hadSoftError);
-
-                if (hadSoftError)
-                {
-                    try
-                    {
-                        string backupName = BackupConfig();
-                        WindowLogger.Write($"Your config contained an error. The old config was backed up to '{backupName}'");
-                    }
-                    catch (Exception backupEx)
-                    {
-                        WindowLogger.Write($"Unable to make a backup of your old config: {backupEx}\n");
-                        WindowLogger.Write("Your config contained an error. What did you do to make even the backup fail??");
-                    }
-                }
-
-                return config;
+                configJson = JsonSerializer.Deserialize<ConfigJson>(File.ReadAllBytes(_configPath), _jsonOptions)
+                    ?? throw new JsonException("The config is empty");
             }
-            catch (Exception readEx)
+            catch (Exception ex)
             {
-                // The config file was likely corrupt
-                WindowLogger.Write($"Failed to read config: {readEx}\n");
-                try
+                // The config file was likely corrupt, use the defaults
+                WindowLogger.Write($"Failed to read config: {ex}\n");
+                BackupConfig("Your config has been reset.");
+                return JsonToConfig(new(), generateDefaultMasks: true, isFirstRun: false);
+            }
+            return JsonToConfig(configJson, generateDefaultMasks: false, isFirstRun: false);
+        }
+
+        private static void BackupConfig(string reason)
+        {
+            try
+            {
+                int i = 0;
+                string backupName;
+                do
                 {
-                    string backupName = BackupConfig();
-                    WindowLogger.Write($"Your config has been reset. The old config was backed up to '{backupName}'");
+                    backupName = string.Format(_backupNameTemplate, i++);
                 }
-                catch (Exception backupEx)
-                {
-                    WindowLogger.Write($"Unable to make a backup of your old config: {backupEx}\n");
-                    WindowLogger.Write("Your config has been reset. What did you do to make even the backup fail??");
-                }
-                // Use the defaults
-                return JsonToConfig(ConfigJson.Default, true, false, out bool _);
+                while (File.Exists(backupName));
+
+                File.Copy(_configPath, backupName, false);
+                WindowLogger.Write($"{reason} The old config was backed up to '{backupName}'");
+            }
+            catch (Exception ex)
+            {
+                WindowLogger.Write($"{reason} Unable to make a backup of your old config: {ex.Message}");
             }
         }
 
-        private static string BackupConfig()
+        /// <summary>
+        /// Construct the AppConfig. Any invalid parts of the config are left out, after making a backup
+        /// </summary>
+        private static AppConfig JsonToConfig(ConfigJson configJson, bool generateDefaultMasks, bool isFirstRun)
         {
-            int i = 0;
-            while (true)
+            bool hadError = false;
+            void LogError(string message)
             {
-                string backupName = string.Format(backupNameTemplate, i++);
-                try
-                {
-                    File.Copy(configPath, backupName, false);
-                    return backupName;
-                }
-                catch (IOException)
-                {
-                    // Continue when the backup name already exists
-                    continue;
-                }
+                WindowLogger.Write($"Config file contained {message}");
+                hadError = true;
             }
-        }
 
-        private static AppConfig JsonToConfig(ConfigJson configJson, bool generateDefaultMasks, bool isFirstRun, out bool hadSoftError)
-        {
-            hadSoftError = false;
+            List<VKey> ParseHotkeys(List<string> hotkeyNames)
+            {
+                List<VKey> hotkeys = [];
+                foreach (string hotkeyName in hotkeyNames)
+                {
+                    if (Enum.TryParse(hotkeyName, out VKey hotkey))
+                        hotkeys.Add(hotkey);
+                    else
+                        LogError($"an unknown hotkey '{hotkeyName}'. The hotkey was removed.");
+                }
+                return hotkeys;
+            }
 
-            List<VKey> noMaskHotkeys = configJson.NoMaskHotkeys.Select(hotkey => Enum.Parse<VKey>(hotkey)).ToList();
-            List<VKey> gameModeHotkeys = configJson.GameModeHotkeys.Select(hotkey => Enum.Parse<VKey>(hotkey)).ToList();
-            // Put the built-in Masks at the front of the logicalProcessorMasks
-            List<LogicalProcessorMask> logicalProcessorMasks =
+            // Put the built-in Masks at the front of the masks
+            List<LogicalProcessorMask> masks =
             [
-                LogicalProcessorMask.InitNoMask(noMaskHotkeys),
-                LogicalProcessorMask.InitGameMode(gameModeHotkeys)
+                LogicalProcessorMask.InitNoMask(ParseHotkeys(configJson.NoMaskHotkeys)),
+                LogicalProcessorMask.InitGameMode(ParseHotkeys(configJson.GameModeHotkeys))
             ];
+            LogicalProcessorMask? FindMask(string name) => masks.Find(mask => mask.Name == name);
 
             // Construct the LogicalProcessorMask models from the config
             foreach (LogicalProcessorMaskJson jsonMask in configJson.Masks)
             {
-                if (logicalProcessorMasks.Any(existingMask => existingMask.Name == jsonMask.Name))
+                if (FindMask(jsonMask.Name) is not null)
                 {
-                    WindowLogger.Write($"Config file contained multiple masks with the same name '{jsonMask.Name}'. The duplicate was removed.");
-                    hadSoftError = true;
+                    LogError($"multiple masks with the same name '{jsonMask.Name}'. The duplicate was removed.");
                     continue;
                 }
                 if (jsonMask.BoolMask.Count != CpuInfo.LogicalProcessorCount)
                 {
-                    WindowLogger.Write($"Config file contained incorrect mask length in mask '{jsonMask.Name}'. The invalid mask was removed.");
-                    hadSoftError = true;
+                    LogError($"incorrect mask length in mask '{jsonMask.Name}'. The invalid mask was removed.");
                     continue;
                 }
-
-                List<VKey> hotkeys = jsonMask.Hotkeys.Select(hotkey => Enum.Parse<VKey>(hotkey)).ToList();
-                MaskApplyType maskType = Enum.Parse<MaskApplyType>(jsonMask.MaskType);
-                logicalProcessorMasks.Add(new(jsonMask.Name, maskType, jsonMask.BoolMask, hotkeys));
+                if (!Enum.TryParse(jsonMask.MaskType, out MaskApplyType maskType) || maskType is not (MaskApplyType.CPUSet or MaskApplyType.Affinity))
+                {
+                    LogError($"an invalid type in mask '{jsonMask.Name}'. It was changed to a CPU Set.");
+                    maskType = MaskApplyType.CPUSet;
+                }
+                masks.Add(new(jsonMask.Name, maskType, jsonMask.BoolMask, ParseHotkeys(jsonMask.Hotkeys)));
             }
 
             // Construct the ProgramRule models from the config
-            List<ProgramRule> programRules = configJson.ProgramRules.Select(jsonProgramRule =>
+            List<ProgramRule> programRules = [];
+            foreach (ProgramRuleJson jsonRule in configJson.ProgramRules)
             {
-                LogicalProcessorMask mask = logicalProcessorMasks.Single(mask => mask.Name == jsonProgramRule.LogicalProcessorMaskName);
-                return new ProgramRule(jsonProgramRule.ProgramPath, mask, jsonProgramRule.AutoReapply, true);
-            }).ToList();
+                if (FindMask(jsonRule.LogicalProcessorMaskName) is LogicalProcessorMask mask)
+                    programRules.Add(new(jsonRule.ProgramPath, mask, jsonRule.AutoReapply));
+                else
+                    LogError($"a rule for '{jsonRule.ProgramPath}' with the missing mask '{jsonRule.LogicalProcessorMaskName}'. The rule was removed.");
+            }
 
             // Construct the RuleTemplate models from the config
-            List<RuleTemplate> ruleTemplates = configJson.RuleTemplates.Select(jsonRuleTemplate =>
+            List<RuleTemplate> ruleTemplates = [];
+            foreach (RuleTemplateJson jsonTemplate in configJson.RuleTemplates)
             {
-                LogicalProcessorMask mask = logicalProcessorMasks.Single(mask => mask.Name == jsonRuleTemplate.LogicalProcessorMaskName);
-                return new RuleTemplate(jsonRuleTemplate.RuleGlob, mask);
-            }).ToList();
+                if (FindMask(jsonTemplate.LogicalProcessorMaskName) is LogicalProcessorMask mask)
+                    ruleTemplates.Add(new(jsonTemplate.RuleGlob, mask));
+                else
+                    LogError($"a template '{jsonTemplate.RuleGlob}' with the missing mask '{jsonTemplate.LogicalProcessorMaskName}'. The template was removed.");
+            }
 
-            // Construct the AppConfig
-            return new(logicalProcessorMasks,
+            if (!Enum.TryParse(configJson.UiTheme, out Theme uiTheme) || !Enum.IsDefined(uiTheme))
+            {
+                LogError($"an unknown theme '{configJson.UiTheme}'. It was changed to the default.");
+                uiTheme = Theme.System;
+            }
+
+            if (hadError)
+                BackupConfig("Your config contained an error.");
+
+            return new(masks,
                 programRules,
                 ruleTemplates,
-                configJson.MuteHotKeySound,
-                configJson.StartMinimized,
-                configJson.DisableWelcomeMessage,
-                configJson.ShowGameModePopup,
-                configJson.ShowUpdatePopup,
-                configJson.ClearMasksOnClose,
-                configJson.KeepMasksDuringGameMode,
-                Enum.Parse<Theme>(configJson.UiTheme),
-                generateDefaultMasks,
-                isFirstRun,
-                configJson.ConfigVersion);
+                muteHotkeySound: configJson.MuteHotKeySound,
+                startMinimized: configJson.StartMinimized,
+                disableWelcomeMessage: configJson.DisableWelcomeMessage,
+                showGameModePopup: configJson.ShowGameModePopup,
+                showUpdatePopup: configJson.ShowUpdatePopup,
+                clearMasksOnClose: configJson.ClearMasksOnClose,
+                keepMasksDuringGameMode: configJson.KeepMasksDuringGameMode,
+                uiTheme: uiTheme,
+                generateDefaultMasks: generateDefaultMasks,
+                isFirstRun: isFirstRun,
+                configVersion: configJson.ConfigVersion,
+                hasChangesToSave: hadError);
         }
 
-        private class ConfigJson
+        private static ConfigJson ConfigToJson(AppConfig config)
         {
-            public List<string> NoMaskHotkeys { get; init; }
-            public List<string> GameModeHotkeys { get; init; }
-            public List<LogicalProcessorMaskJson> Masks { get; init; }
-            public List<ProgramRuleJson> ProgramRules { get; init; }
-            public List<RuleTemplateJson> RuleTemplates { get; init; }
+            static List<string> HotkeysToJson(LogicalProcessorMask mask) => mask.Hotkeys.Select(hotkey => hotkey.ToString()).ToList();
+
+            return new()
+            {
+                NoMaskHotkeys = HotkeysToJson(LogicalProcessorMask.NoMask),
+                GameModeHotkeys = HotkeysToJson(LogicalProcessorMask.GameMode),
+                Masks = config.LogicalProcessorMasks.Where(mask => !mask.IsBuiltIn).Select(mask => new LogicalProcessorMaskJson
+                {
+                    Name = mask.Name,
+                    BoolMask = mask.BoolMask.ToList(),
+                    MaskType = mask.MaskType.ToString(),
+                    Hotkeys = HotkeysToJson(mask)
+                }).ToList(),
+                ProgramRules = config.ProgramRules.Select(rule => new ProgramRuleJson
+                {
+                    ProgramPath = rule.ProgramPath,
+                    LogicalProcessorMaskName = rule.Mask.Name,
+                    AutoReapply = rule.AutoReapply
+                }).ToList(),
+                RuleTemplates = config.RuleTemplates.Select(template => new RuleTemplateJson
+                {
+                    RuleGlob = template.RuleGlob,
+                    LogicalProcessorMaskName = template.Mask.Name
+                }).ToList(),
+                MuteHotKeySound = config.MuteHotkeySound,
+                StartMinimized = config.StartMinimized,
+                DisableWelcomeMessage = config.DisableWelcomeMessage,
+                ShowGameModePopup = config.ShowGameModePopup,
+                ShowUpdatePopup = config.ShowUpdatePopup,
+                ClearMasksOnClose = config.ClearMasksOnClose,
+                KeepMasksDuringGameMode = config.KeepMasksDuringGameMode,
+                UiTheme = config.UiTheme.ToString(),
+                ConfigVersion = ConfigVersion
+            };
+        }
+
+        // The structure of the config file. The initial values are used when a value is missing from the file
+        private sealed record ConfigJson
+        {
+            public List<string> NoMaskHotkeys { get; init; } = [];
+            public List<string> GameModeHotkeys { get; init; } = [];
+            public List<LogicalProcessorMaskJson> Masks { get; init; } = [];
+            public List<ProgramRuleJson> ProgramRules { get; init; } = [];
+            public List<RuleTemplateJson> RuleTemplates { get; init; } = [];
             public bool MuteHotKeySound { get; init; }
             public bool StartMinimized { get; init; }
             public bool DisableWelcomeMessage { get; init; }
-            public bool ShowGameModePopup { get; init; }
-            public bool ShowUpdatePopup { get; init; }
+            public bool ShowGameModePopup { get; init; } = true;
+            public bool ShowUpdatePopup { get; init; } = true;
             public bool ClearMasksOnClose { get; init; }
             public bool KeepMasksDuringGameMode { get; init; }
-            public string UiTheme { get; init; }
-            public int ConfigVersion { get; init; } // Can be used in the future to migrate config files
-
-            public static ConfigJson Default => new();
-
-            // Default constructor for JSON Deserialization
-            [JsonConstructor]
-            private ConfigJson()
-            {
-                NoMaskHotkeys = [];
-                GameModeHotkeys = [];
-                Masks = [];
-                ProgramRules = [];
-                RuleTemplates = [];
-                MuteHotKeySound = false;
-                StartMinimized = false;
-                DisableWelcomeMessage = false;
-                ShowGameModePopup = true;
-                ShowUpdatePopup = true;
-                ClearMasksOnClose = false;
-                KeepMasksDuringGameMode = false;
-                UiTheme = Theme.System.ToString();
-                ConfigVersion = 0;
-            }
-
-            /// <summary>
-            /// Constructor used for saving the config
-            /// </summary>
-            public ConfigJson(AppConfig config)
-            {
-                // Get the Hotkeys for the NoMask
-                var noMaskHotkeysVKeys = config.LogicalProcessorMasks.Single(mask => mask.MaskType == MaskApplyType.NoMask).Hotkeys;
-                NoMaskHotkeys = noMaskHotkeysVKeys.Select(hotkey => hotkey.ToString()).ToList();
-
-                // Get the Hotkeys for the GameMode mask
-                var gameModeHotkeysVKeys = config.LogicalProcessorMasks.Single(mask => mask.MaskType == MaskApplyType.GameMode).Hotkeys;
-                GameModeHotkeys = gameModeHotkeysVKeys.Select(hotkey => hotkey.ToString()).ToList();
-
-                // Filter out the built-in masks from the list of logicalProcessorMasks
-                var userDefinedMasks = config.LogicalProcessorMasks.Where(mask => !mask.IsBuiltIn);
-
-                // Convert the LogicalProcessorMask models to JSON objects
-                Masks = userDefinedMasks.Select(mask =>
-                {
-                    List<string> hotkeys = mask.Hotkeys.Select(hotkey => hotkey.ToString()).ToList();
-                    return new LogicalProcessorMaskJson(mask.Name, mask.MaskType.ToString(), new(mask.BoolMask), hotkeys);
-                }).ToList();
-
-                // Convert the ProgramRules models to JSON objects
-                ProgramRules = config.ProgramRules.Select(programRule =>
-                    new ProgramRuleJson(programRule.ProgramPath, programRule.Mask.Name, programRule.AutoReapply)
-                ).ToList();
-
-                // Convert the RuleTemplates models to JSON objects
-                RuleTemplates = config.RuleTemplates.Select(ruleTemplate =>
-                    new RuleTemplateJson(ruleTemplate.RuleGlob, ruleTemplate.Mask.Name)
-                ).ToList();
-
-                // Set the remainder of the settings to the JSON object
-                MuteHotKeySound = config.MuteHotkeySound;
-                StartMinimized = config.StartMinimized;
-                DisableWelcomeMessage = config.DisableWelcomeMessage;
-                ShowGameModePopup = config.ShowGameModePopup;
-                ShowUpdatePopup = config.ShowUpdatePopup;
-                ClearMasksOnClose = config.ClearMasksOnClose;
-                KeepMasksDuringGameMode = config.KeepMasksDuringGameMode;
-                UiTheme = config.UiTheme.ToString();
-                ConfigVersion = AppConfigFile.ConfigVersion;
-            }
+            public string UiTheme { get; init; } = nameof(Theme.System);
+            public int ConfigVersion { get; init; } // Used to migrate config files
         }
 
-        private class LogicalProcessorMaskJson
+        private sealed record LogicalProcessorMaskJson
         {
-            public string Name { get; init; }
-            public List<bool> BoolMask { get; init; }
-            public string MaskType { get; init; }
-            public List<string> Hotkeys { get; init; }
-
-            [JsonConstructor]
-            private LogicalProcessorMaskJson()
-            {
-                Name = string.Empty;
-                BoolMask = [];
-                MaskType = MaskApplyType.CPUSet.ToString();
-                Hotkeys = [];
-            }
-
-            public LogicalProcessorMaskJson(string name, string maskType, List<bool> boolMask, List<string> hotkeys)
-            {
-                Name = name;
-                BoolMask = boolMask;
-                MaskType = maskType;
-                Hotkeys = hotkeys;
-            }
+            public string Name { get; init; } = string.Empty;
+            public List<bool> BoolMask { get; init; } = [];
+            public string MaskType { get; init; } = nameof(MaskApplyType.CPUSet);
+            public List<string> Hotkeys { get; init; } = [];
         }
 
-        private class ProgramRuleJson
+        private sealed record ProgramRuleJson
         {
-            public string ProgramPath { get; init; }
-            public string LogicalProcessorMaskName { get; init; }
+            public string ProgramPath { get; init; } = string.Empty;
+            public string LogicalProcessorMaskName { get; init; } = string.Empty;
             public bool AutoReapply { get; init; }
-
-            [JsonConstructor]
-            private ProgramRuleJson()
-            {
-                ProgramPath = string.Empty;
-                LogicalProcessorMaskName = string.Empty;
-                AutoReapply = false;
-            }
-
-            public ProgramRuleJson(string programPath, string logicalProcessorMaskName, bool autoReapply)
-            {
-                ProgramPath = programPath;
-                LogicalProcessorMaskName = logicalProcessorMaskName;
-                AutoReapply = autoReapply;
-            }
         }
 
-        private class RuleTemplateJson
+        private sealed record RuleTemplateJson
         {
-            public string RuleGlob { get; init; }
-            public string LogicalProcessorMaskName { get; init; }
-
-            [JsonConstructor]
-            private RuleTemplateJson()
-            {
-                RuleGlob = string.Empty;
-                LogicalProcessorMaskName = string.Empty;
-            }
-
-            public RuleTemplateJson(string ruleGlob, string logicalProcessorMaskName)
-            {
-                RuleGlob = ruleGlob;
-                LogicalProcessorMaskName = logicalProcessorMaskName;
-            }
+            public string RuleGlob { get; init; } = string.Empty;
+            public string LogicalProcessorMaskName { get; init; } = string.Empty;
         }
     }
 }

@@ -1,4 +1,4 @@
-﻿using CPUSetSetter.UI.Tabs.Processes;
+﻿using CPUSetSetter.Util;
 using Microsoft.Win32.TaskScheduler;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -11,24 +11,37 @@ namespace CPUSetSetter.Platforms
 {
     public class AutoStarterWindows : IAutoStarter
     {
-        private const string appName = "CPUSetSetter";
-        private static string? appExePath = Environment.ProcessPath;
+        private const string AppName = "CPUSetSetter";
+        private static readonly string? AppExePath = Environment.ProcessPath;
 
-        public bool IsEnabled => TaskExists && TaskPathIsCorrect;
+        public bool IsEnabled
+        {
+            get
+            {
+                try
+                {
+                    using TaskService taskService = new();
+                    using Task? task = taskService.GetTask(AppName);
+                    return task is not null && task.Definition.Actions.OfType<ExecAction>().Any(ExecutesThisApp);
+                }
+                catch (Exception ex)
+                {
+                    WindowLogger.Write($"Failed to read AutoStart Task: {ex.Message}");
+                    return false;
+                }
+            }
+        }
 
         public bool Enable()
         {
-            if (appExePath is null)
+            if (AppExePath is null)
                 return false;
 
             if (!Environment.IsPrivilegedProcess)
-                return RunElevated(appExePath, AutoStarter.LaunchArgumentEnable);
+                return RunElevated(AppExePath, AutoStarter.LaunchArgumentEnable);
 
             try
             {
-                if (TaskExists && !TaskPathIsCorrect)
-                    Disable(); // Remove the AutoStart rule first if it is incorrect
-
                 using TaskService taskService = new();
                 using TaskDefinition taskDefinition = taskService.NewTask();
                 string currentUser = WindowsIdentity.GetCurrent().Name;
@@ -39,9 +52,16 @@ namespace CPUSetSetter.Platforms
 
                 taskDefinition.Triggers.Add(new LogonTrigger { UserId = null, Enabled = true });
 
-                taskDefinition.Actions.Add(new ExecAction(appExePath, null, Path.GetDirectoryName(appExePath)));
+                taskDefinition.Actions.Add(new ExecAction(AppExePath, null, Path.GetDirectoryName(AppExePath)));
 
-                taskService.RootFolder.RegisterTaskDefinition(appName, taskDefinition);
+                // By default, tasks are stopped after 3 days, only run on AC power and have a below normal priority
+                taskDefinition.Settings.ExecutionTimeLimit = TimeSpan.Zero;
+                taskDefinition.Settings.DisallowStartIfOnBatteries = false;
+                taskDefinition.Settings.StopIfGoingOnBatteries = false;
+                taskDefinition.Settings.Priority = ProcessPriorityClass.Normal;
+
+                // This overwrites the task if it already exists
+                taskService.RootFolder.RegisterTaskDefinition(AppName, taskDefinition);
                 return true;
             }
             catch (Exception ex)
@@ -53,16 +73,16 @@ namespace CPUSetSetter.Platforms
 
         public bool Disable()
         {
-            if (appExePath is null)
+            if (AppExePath is null)
                 return false;
 
             if (!Environment.IsPrivilegedProcess)
-                return RunElevated(appExePath, AutoStarter.LaunchArgumentDisable);
+                return RunElevated(AppExePath, AutoStarter.LaunchArgumentDisable);
 
             try
             {
                 using TaskService taskService = new();
-                taskService.RootFolder.DeleteTask(appName, false);
+                taskService.RootFolder.DeleteTask(AppName, false);
                 return true;
             }
             catch (Exception ex)
@@ -72,37 +92,9 @@ namespace CPUSetSetter.Platforms
             }
         }
 
-        private static bool TaskExists
+        private static bool ExecutesThisApp(ExecAction action)
         {
-            get
-            {
-                using TaskService taskService = new();
-                using Task? task = taskService.GetTask(appName);
-                return task != null;
-            }
-        }
-
-        private static bool TaskPathIsCorrect
-        {
-            get
-            {
-                using TaskService taskService = new();
-                using Task? task = taskService.GetTask(appName);
-                if (task is null)
-                    return false;
-
-                return task.Definition.Actions.Any(action =>
-                {
-                    if (action is ExecAction execAction)
-                    {
-                        string actualPath = Path.GetFullPath(execAction.Path ?? "").Trim('"');
-                        string expectedPath = Path.GetFullPath(appExePath ?? "").Trim('"');
-                        if (string.Equals(actualPath, expectedPath, StringComparison.OrdinalIgnoreCase))
-                            return true;
-                    }
-                    return false;
-                });
-            }
+            return string.Equals(action.Path?.Trim('"'), AppExePath, StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool RunElevated(string exePath, string argument)
@@ -117,18 +109,13 @@ namespace CPUSetSetter.Platforms
             };
             try
             {
-                Process? process = Process.Start(processStartInfo);
+                using Process? process = Process.Start(processStartInfo);
                 process?.WaitForExit();
-                if (process is null)
-                    return false;
-
-                if (process.ExitCode == 0)
-                    return true;
-                return false;
+                return process?.ExitCode == 0;
             }
             catch (Win32Exception ex)
             {
-                WindowLogger.Write($"Failed to create AutoStart task: {ex}");
+                WindowLogger.Write($"Failed to change AutoStart Task: {ex.Message}");
                 return false;
             }
         }

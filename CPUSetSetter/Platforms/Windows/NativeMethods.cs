@@ -43,14 +43,7 @@ namespace CPUSetSetter.Platforms
         public static partial IntPtr SetWindowsHookExW(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
 
         [LibraryImport("user32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static partial bool UnhookWindowsHookEx(IntPtr hhk);
-
-        [LibraryImport("user32.dll", SetLastError = true)]
         public static partial IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
-
-        [LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-        public static partial IntPtr GetModuleHandleW(string lpModuleName);
 
         [LibraryImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -62,6 +55,34 @@ namespace CPUSetSetter.Platforms
         [LibraryImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static partial bool GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP RelationshipType, IntPtr Buffer, ref uint ReturnedLength);
+
+        [LibraryImport("kernel32.dll", EntryPoint = "K32EnumProcesses", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static partial bool EnumProcesses([Out] uint[] lpidProcess, uint cb, out uint lpcbNeeded);
+
+        /// <returns>An NTSTATUS. 0 on success</returns>
+        [LibraryImport("ntdll.dll")]
+        public static unsafe partial int NtQuerySystemInformation(int SystemInformationClass, void* SystemInformation, uint SystemInformationLength, out uint ReturnLength);
+
+        /// <returns>A Win32 error code. 0 on success</returns>
+        [LibraryImport("advapi32.dll")]
+        public static partial int RegNotifyChangeKeyValue(SafeRegistryHandle hKey, [MarshalAs(UnmanagedType.Bool)] bool bWatchSubtree, uint dwNotifyFilter, SafeWaitHandle hEvent, [MarshalAs(UnmanagedType.Bool)] bool fAsynchronous);
+
+        // The Pdh functions return 0 on success
+        [LibraryImport("pdh.dll", StringMarshalling = StringMarshalling.Utf16)]
+        public static partial uint PdhOpenQueryW(string? szDataSource, IntPtr dwUserData, out IntPtr phQuery);
+
+        [LibraryImport("pdh.dll", StringMarshalling = StringMarshalling.Utf16)]
+        public static partial uint PdhAddEnglishCounterW(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+
+        [LibraryImport("pdh.dll")]
+        public static partial uint PdhCollectQueryData(IntPtr hQuery);
+
+        [LibraryImport("pdh.dll")]
+        public static partial uint PdhGetFormattedCounterValue(IntPtr hCounter, uint dwFormat, IntPtr lpdwType, out PDH_FMT_COUNTERVALUE pValue);
+
+        [LibraryImport("pdh.dll")]
+        public static partial uint PdhCloseQuery(IntPtr hQuery);
     }
 
     [Flags]
@@ -70,6 +91,39 @@ namespace CPUSetSetter.Platforms
         PROCESS_SET_INFORMATION = 0x00000200,
         PROCESS_QUERY_LIMITED_INFORMATION = 0x00001000,
         PROCESS_SET_LIMITED_INFORMATION = 0x00002000
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct UNICODE_STRING
+    {
+        public ushort Length; // In bytes
+        public ushort MaximumLength;
+        public IntPtr Buffer;
+    }
+
+    /// <summary>
+    /// The start of each entry returned by NtQuerySystemInformation(SystemProcessInformation)
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct SYSTEM_PROCESS_INFORMATION
+    {
+        public uint NextEntryOffset;                // 0 for the last entry
+        public uint NumberOfThreads;
+        public fixed long Reserved[3];
+        public long CreateTime;
+        public long UserTime;
+        public long KernelTime;
+        public UNICODE_STRING ImageName;            // Points into the same buffer as this entry
+        public int BasePriority;
+        public UIntPtr UniqueProcessId;
+        // Followed by more fields and an array of threads
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PDH_FMT_COUNTERVALUE
+    {
+        public uint CStatus;
+        public double DoubleValue;                  // Union, this is the member used by PDH_FMT_DOUBLE
     }
 
     [StructLayout(LayoutKind.Sequential)]

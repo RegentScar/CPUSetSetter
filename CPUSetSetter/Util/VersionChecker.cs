@@ -1,6 +1,5 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CPUSetSetter.Config.Models;
-using CPUSetSetter.UI.Tabs.Processes;
 using System.Diagnostics;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -16,10 +15,14 @@ namespace CPUSetSetter.Util
     /// </summary>
     public partial class VersionChecker : ObservableObject
     {
+        private static readonly TimeSpan CheckInterval = TimeSpan.FromHours(24);
+        private static readonly TimeSpan FirstRetryDelay = TimeSpan.FromMinutes(1);
+        private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromHours(1);
+
         public static VersionChecker Instance { get; } = new();
 
         // The app version is only set in Releases. During development it will be the default 1.0.0.0
-        private static Version DevVersion => new(1, 0, 0, 0);
+        private static readonly Version DevVersion = new(1, 0, 0, 0);
 
         [ObservableProperty]
         private bool _newVersionAvailable;
@@ -43,8 +46,6 @@ namespace CPUSetSetter.Util
             }
         }
 
-        public VersionChecker() { }
-
         public void RunVersionChecker(CancellationToken cancellationToken)
         {
             if (AppVersion is not null)
@@ -58,7 +59,14 @@ namespace CPUSetSetter.Util
 
         public static void OpenLatestReleasePage()
         {
-            Process.Start(new ProcessStartInfo { FileName = "https://github.com/SimonvBez/CPUSetSetter/releases/latest", UseShellExecute = true });
+            try
+            {
+                using Process? process = Process.Start(new ProcessStartInfo { FileName = "https://github.com/SimonvBez/CPUSetSetter/releases/latest", UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                WindowLogger.Write($"Unable to open the Release page: {ex.Message}");
+            }
         }
 
         partial void OnNewVersionAvailableChanged(bool value)
@@ -93,88 +101,51 @@ namespace CPUSetSetter.Util
         {
             try
             {
+                TimeSpan retryDelay = FirstRetryDelay;
                 while (true)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    TimeSpan nextRetry;
+                    TimeSpan nextCheckDelay = CheckInterval;
                     try
                     {
                         string latestReleaseTag = await GetLatestReleaseTag(cancellationToken);
-                        if (latestReleaseTag.StartsWith('v'))
+                        if (Version.Parse(latestReleaseTag.TrimStart('v')) > AppVersion!)
                         {
-                            Version latestVersion = new(latestReleaseTag[1..]);
-                            if (latestVersion > AppVersion!)
-                            {
-                                NewVersionAvailable = true;
-                                VersionCheckState = $"A new version is available! ({latestReleaseTag})";
-                                return;
-                            }
-                            VersionCheckState = "Currently up-to-date";
-                            nextRetry = TimeSpan.FromHours(24); // No update available. Check again the next day
-                        }
-                        else
-                        {
-                            VersionCheckState = "Failed to parse latest version";
+                            NewVersionAvailable = true;
+                            VersionCheckState = $"A new version is available! ({latestReleaseTag})";
                             return;
                         }
+                        VersionCheckState = "Currently up-to-date";
+                        retryDelay = FirstRetryDelay;
                     }
-                    catch (HttpRequestException)
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                     {
                         VersionCheckState = "Version check failed";
-                        nextRetry = TimeSpan.FromSeconds(60);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        VersionCheckState = "Version check failed";
-                        nextRetry = TimeSpan.FromHours(24);
+                        // Retry sooner if there was no response, as there might not have been an internet connection (yet)
+                        if (ex is HttpRequestException { StatusCode: null } or TaskCanceledException)
+                        {
+                            nextCheckDelay = retryDelay;
+                            retryDelay = TimeSpan.FromTicks(Math.Min(retryDelay.Ticks * 2, MaxRetryDelay.Ticks));
+                        }
                     }
 
-                    await Task.Delay(nextRetry, cancellationToken);
+                    await Task.Delay(nextCheckDelay, cancellationToken);
                 }
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException)
             {
                 // Application shutdown is expected.
-            }
-            catch (Exception ex)
-            {
-                WindowLogger.Write($"Version-check loop stopped unexpectedly: {ex}");
             }
         }
 
         private static async Task<string> GetLatestReleaseTag(CancellationToken cancellationToken)
         {
             using HttpClient client = new();
-
             // GitHub API requires a User-Agent header
-            client.DefaultRequestHeaders.UserAgent.Add(
-                new ProductInfoHeaderValue("CPUSetSetterUpdateChecker", "1.0"));
+            client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("CPUSetSetterUpdateChecker", "1.0"));
 
-            string url = "https://api.github.com/repos/SimonvBez/CPUSetSetter/releases/latest";
-
-            var response = await client.GetAsync(url, cancellationToken);
-            try
-            {
-                response.EnsureSuccessStatusCode();
-            }
-            catch (HttpRequestException)
-            {
-                throw new NoSuccessResponseException();
-            }
-
-            string json = await response.Content.ReadAsStringAsync(cancellationToken);
-
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-
-            if (root.TryGetProperty("tag_name", out JsonElement tagElement))
-            {
-                return tagElement.GetString() ?? throw new NullReferenceException();
-            }
-
-            throw new KeyNotFoundException("tag_name not found in the API response.");
+            string json = await client.GetStringAsync("https://api.github.com/repos/SimonvBez/CPUSetSetter/releases/latest", cancellationToken);
+            using JsonDocument document = JsonDocument.Parse(json);
+            return document.RootElement.GetProperty("tag_name").GetString() ?? throw new JsonException("The release has no tag_name");
         }
-
-        private class NoSuccessResponseException : Exception { }
     }
 }

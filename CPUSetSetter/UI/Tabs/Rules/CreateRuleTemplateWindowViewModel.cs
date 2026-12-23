@@ -7,7 +7,7 @@ namespace CPUSetSetter.UI.Tabs.Rules
 {
     public partial class CreateRuleTemplateWindowViewModel : ObservableObject
     {
-        private readonly Action CloseWindow;
+        private readonly Action _closeWindow;
 
         [ObservableProperty]
         [NotifyPropertyChangedFor(nameof(CanCreate))]
@@ -22,12 +22,12 @@ namespace CPUSetSetter.UI.Tabs.Rules
         private void CreateRuleTemplate()
         {
             AppConfig.Instance.RuleTemplates.Add(new(RuleGlob, SelectedMask));
-            CloseWindow();
+            _closeWindow();
         }
 
         public CreateRuleTemplateWindowViewModel(Action closeWindow)
         {
-            CloseWindow = closeWindow;
+            _closeWindow = closeWindow;
         }
     }
 }

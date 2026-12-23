@@ -1,7 +1,4 @@
-﻿using CPUSetSetter.Config.Models;
-
-
-namespace CPUSetSetter.Platforms
+﻿namespace CPUSetSetter.Platforms
 {
     /// <summary>
     /// Provides information on the system's CPU. It analyzes the core/die structure of the CPU.
@@ -9,22 +6,20 @@ namespace CPUSetSetter.Platforms
     /// </summary>
     public static class CpuInfo
     {
+        private static ICpuInfo? _default;
+
         public static Manufacturer Manufacturer => Default.Manufacturer;
 
         public static IReadOnlyList<string> LogicalProcessorNames => Default.LogicalProcessorNames;
 
-        public static int LogicalProcessorCount { get; } = Default.LogicalProcessorNames.Count;
+        public static int LogicalProcessorCount => Default.LogicalProcessorNames.Count;
 
         public static IReadOnlyList<(string name, List<bool> boolMask)> DefaultLogicalProcessorMasks => Default.DefaultLogicalProcessorMasks;
 
-        public static bool IsSupported => Default.IsSupported;
-
         public static bool DieDetectionFailed => Default.DieDetectionFailed;
 
-
-        private static ICpuInfo? _default;
-
 #if WINDOWS
+        /// <exception cref="UnsupportedCpu">Thrown on first use when the CPU is not supported</exception>
         public static ICpuInfo Default => _default ??= new CpuInfoWindows();
 #endif
     }
@@ -34,7 +29,6 @@ namespace CPUSetSetter.Platforms
         Manufacturer Manufacturer { get; }
         IReadOnlyList<string> LogicalProcessorNames { get; }
         IReadOnlyList<(string name, List<bool> boolMask)> DefaultLogicalProcessorMasks { get; }
-        bool IsSupported { get; }
         bool DieDetectionFailed { get; }
     }
 
@@ -47,7 +41,6 @@ namespace CPUSetSetter.Platforms
 
     public class UnsupportedCpu : Exception
     {
-        public UnsupportedCpu() { }
         public UnsupportedCpu(string message) : base(message) { }
     }
 }

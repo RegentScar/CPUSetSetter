@@ -1,9 +1,9 @@
 ﻿using CPUSetSetter.Platforms;
-using System.Diagnostics;
+using CPUSetSetter.Platforms.Windows;
+using CPUSetSetter.Util;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Threading;
 
 
 namespace CPUSetSetter.UI.Tabs.Processes.CoreUsage
@@ -14,11 +14,14 @@ namespace CPUSetSetter.UI.Tabs.Processes.CoreUsage
     /// </summary>
     public partial class CoreUsageControl : UserControl
     {
-        private const int UpdateDelayVisibleMs = 1000;
-        private const int UpdateDelayHiddenMs = 2000;
+        private static readonly TimeSpan UpdateInterval = TimeSpan.FromSeconds(1);
 
-        private static bool _isRunning = false;
-        private static List<CoreUsage> coreUsages = CpuInfo.LogicalProcessorNames.Select(cpuName => new CoreUsage(cpuName)).ToList();
+        private readonly List<CoreUsage> _coreUsages = CpuInfo.LogicalProcessorNames.Select(cpuName => new CoreUsage(cpuName)).ToList();
+        private readonly double[] _utilities;
+        private readonly bool[] _parkedStates;
+        private readonly VisibleTimer _updateTimer;
+        private CoreUsageSampler? _sampler;
+        private bool _isUpdating;
 
         // DependencyProperties
         public static readonly DependencyProperty BarBackgroundProperty =
@@ -91,100 +94,44 @@ namespace CPUSetSetter.UI.Tabs.Processes.CoreUsage
         {
             InitializeComponent();
 
-            coreUsagesItemsControl.ItemsSource = coreUsages;
+            coreUsagesItemsControl.ItemsSource = _coreUsages;
+            _utilities = new double[_coreUsages.Count];
+            _parkedStates = new bool[_coreUsages.Count];
 
-            if (!_isRunning)
-            {
-                _isRunning = true;
-                CancellationToken cancellationToken = ((App)Application.Current).ApplicationLifetimeToken;
-                _ = Task.Run(() => PerCoreUsageUpdateLoop(Dispatcher, cancellationToken));
-            }
+            _updateTimer = new(this, UpdateInterval);
+            _updateTimer.Tick += OnUpdateTimerTick;
         }
 
-        private static async Task PerCoreUsageUpdateLoop(Dispatcher dispatcher, CancellationToken cancellationToken)
+        private async void OnUpdateTimerTick(object? sender, EventArgs e)
         {
+            if (_isUpdating)
+                return; // The previous update is still busy
+
+            _isUpdating = true;
             try
             {
-                await PerCoreUsageUpdateLoopInner(dispatcher, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || dispatcher.HasShutdownStarted)
-            {
-                // Application shutdown is expected.
+                // Reading the performance counters could take a while, especially the first time
+                await Task.Run(() =>
+                {
+                    _sampler ??= new(_coreUsages.Count);
+                    _sampler.Sample(_utilities, _parkedStates);
+                });
+
+                for (int i = 0; i < _coreUsages.Count; ++i)
+                {
+                    _coreUsages[i].Utility = _utilities[i];
+                    _coreUsages[i].IsParked = _parkedStates[i];
+                }
             }
             catch (Exception ex)
             {
-                WindowLogger.Write($"Error occurred in CoreUsage loop: {ex}");
+                WindowLogger.Write($"Unable to update the Core Usage: {ex.Message}");
+                if (_sampler is null)
+                    _updateTimer.Tick -= OnUpdateTimerTick; // The counters aren't available, so there is no use in trying again
             }
-        }
-
-        private static async Task PerCoreUsageUpdateLoopInner(Dispatcher dispatcher, CancellationToken cancellationToken)
-        {
-            // Create the Utility% counters for each logical processor
-            PerformanceCounter[] utilityCounters = new PerformanceCounter[coreUsages.Count];
-
-            for (int i = 0; i < utilityCounters.Length; ++i)
+            finally
             {
-                utilityCounters[i] = new("Processor Information", "% Processor Utility", $"0,{i}");
-            }
-
-            // Create the Parking Status counters for each logical processor
-            // We are making the assumption here that every logical processor will have a Parking Status counter.
-            // If none or only some of the processors have a Parking Status, the parkingCounters will be set to null and they will not be checked
-            PerformanceCounter[]? parkingCounters = new PerformanceCounter[coreUsages.Count];
-            try
-            {
-                for (int i = 0; i < parkingCounters.Length; ++i)
-                {
-                    parkingCounters[i] = new("Processor Information", "Parking Status", $"0,{i}");
-                }
-            }
-            catch (Exception)
-            {
-                // Parking counters may not exist on this system; leave null
-                parkingCounters = null;
-            }
-
-            float[] utilityValues = new float[coreUsages.Count];
-            bool[] parkedValues = new bool[coreUsages.Count];
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                bool windowIsVisible = false;
-                await dispatcher.InvokeAsync(() =>
-                {
-                    windowIsVisible = Application.Current.MainWindow?.Visibility == Visibility.Visible;
-                });
-
-                if (!windowIsVisible)
-                {
-                    // Skip the update if the window is not visible
-                    await Task.Delay(UpdateDelayHiddenMs, cancellationToken);
-                    continue;
-                }
-
-                for (int i = 0; i < coreUsages.Count; ++i)
-                {
-                    // Get the Utility% of each logical processor, and clamp it between 0.0-1.0
-                    utilityValues[i] = Math.Clamp(utilityCounters[i].NextValue() / 100f, 0f, 1f);
-
-                    // Get the Parking Status of each logical processor. 1.0 is parked, 0.0 is not parked.
-                    if (parkingCounters is not null)
-                        parkedValues[i] = parkingCounters[i].NextValue() > 0.5f; // treat >0.5 as parked
-                    else
-                        parkedValues[i] = false;
-                }
-
-                // Apply the new values on the dispatcher to make sure changes are done in the same UI frame
-                await dispatcher.InvokeAsync(() =>
-                {
-                    for (int i = 0; i < coreUsages.Count; ++i)
-                    {
-                        coreUsages[i].Utility = utilityValues[i];
-                        coreUsages[i].IsParked = parkedValues[i];
-                    }
-                });
-
-                await Task.Delay(UpdateDelayVisibleMs, cancellationToken);
+                _isUpdating = false;
             }
         }
     }

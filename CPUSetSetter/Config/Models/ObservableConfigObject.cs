@@ -11,18 +11,18 @@ namespace CPUSetSetter.Config.Models
     /// </summary>
     public class ObservableConfigObject : ObservableObject, IDisposable
     {
-        private readonly List<Action> collectionUnsubscribeActions = [];
-        private readonly HashSet<string> configExcludeProperties = [];
+        private readonly List<Action> _collectionUnsubscribeActions = [];
+        private readonly HashSet<string> _configExcludeProperties = [];
 
         public ObservableConfigObject()
         {
-            MarkConfigSaveExcludeProperties(configExcludeProperties);
+            MarkConfigSaveExcludeProperties(_configExcludeProperties);
         }
 
         protected override void OnPropertyChanged(PropertyChangedEventArgs e)
         {
             base.OnPropertyChanged(e);
-            if (e.PropertyName is not null && !configExcludeProperties.Contains(e.PropertyName))
+            if (e.PropertyName is not null && !_configExcludeProperties.Contains(e.PropertyName))
                 AppConfig.Instance.Save();
         }
 
@@ -37,7 +37,7 @@ namespace CPUSetSetter.Config.Models
         protected void SaveOnCollectionChanged<T>(ObservableCollection<T> observableCollection)
         {
             observableCollection.CollectionChanged += OnObservableConfigCollectionChanged;
-            collectionUnsubscribeActions.Add(() => observableCollection.CollectionChanged -= OnObservableConfigCollectionChanged);
+            _collectionUnsubscribeActions.Add(() => observableCollection.CollectionChanged -= OnObservableConfigCollectionChanged);
         }
 
         private static void OnObservableConfigCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -55,12 +55,11 @@ namespace CPUSetSetter.Config.Models
                         break; // Add and Move actions don't need any disposing
 
                     case NotifyCollectionChangedAction.Remove:
-                        if (e.OldItems![0] is ObservableConfigObject removedConfigObject)
+                        foreach (ObservableConfigObject removedConfigObject in e.OldItems!)
                             removedConfigObject.Dispose();
-                        break; // Dispose of 
+                        break;
 
-                    case NotifyCollectionChangedAction.Replace:
-                    case NotifyCollectionChangedAction.Reset:
+                    default:
                         throw new NotImplementedException("Collections of ObservableConfigObjects can only be added/moved/removed from");
                 }
             }
@@ -79,11 +78,11 @@ namespace CPUSetSetter.Config.Models
         {
             if (disposing)
             {
-                foreach (Action unsubAction in collectionUnsubscribeActions)
+                foreach (Action unsubAction in _collectionUnsubscribeActions)
                 {
                     unsubAction();
                 }
-                collectionUnsubscribeActions.Clear();
+                _collectionUnsubscribeActions.Clear();
             }
         }
     }
